@@ -3,6 +3,8 @@ import useTopicMessages from '@renderer/hooks/useTopicMessages'
 import { actions } from '@renderer/redux/actions'
 import kafkaUtil from '@renderer/util/KafkaUtil'
 import {
+    ContentMatchMode,
+    FetchQueryMode,
     IKafkaMessage,
     KafkaActionResultFetchMessage,
     KafkaActionPayloadFetchMessage
@@ -23,8 +25,13 @@ import {
     Modal,
     Tag
 } from 'antd'
-import { ControlOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons'
-import { useCallback, useEffect, useState } from 'react'
+import {
+    ControlOutlined,
+    SearchOutlined,
+    SendOutlined,
+    StopOutlined
+} from '@ant-design/icons'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useParams } from 'react-router'
 import _ from 'lodash'
@@ -44,10 +51,14 @@ export default function TopicMain() {
     const [detailRecord, setDetailRecord] = useState<IKafkaMessage | null>(null)
     const [detailModeOpen, setDetailModeOpen] = useState(false)
     const [fetchLoading, setFetchLoading] = useState(false)
+    const currentRequestIdRef = useRef<string | null>(null)
     const [payload, setPayload] = useState<KafkaActionPayloadFetchMessage>({
         action: 'fetch-message',
+        queryMode: 'count',
         direction: 'latest',
         count: 500,
+        matchMode: 'contains',
+        matchPattern: '',
         topic: topicName as string,
         clusterId: parseInt(clusterId as string, 10)
     })
@@ -201,25 +212,77 @@ export default function TopicMain() {
     }
 
     const fetchMessages = useCallback(async () => {
+        if (payload.queryMode === 'timestamp' && !payload.targetTimestamp) {
+            message.warning('Please select a target timestamp')
+            return
+        }
+        if (payload.queryMode === 'content') {
+            if (!payload.matchPattern) {
+                message.warning('Please enter match content')
+                return
+            }
+            if (payload.matchMode === 'regex') {
+                try {
+                    new RegExp(payload.matchPattern)
+                } catch (e) {
+                    message.error(`Invalid regex: ${(e as Error).message}`)
+                    return
+                }
+            }
+        }
+
+        const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        currentRequestIdRef.current = requestId
+
         try {
             setFetchLoading(true)
-            const data = await window.api.callKafkaAction(payload)
-            if (!data.sucess) {
+            const data = (await window.api.callKafkaAction({
+                ...payload,
+                requestId
+            })) as KafkaActionResultFetchMessage
+
+            if (data.timeout) {
+                message.warning(data.errMsg || 'Fetch timeout (exceeded 10 minutes)')
+            } else if (data.canceled) {
+                message.info('Fetch canceled')
+            } else if (!data.sucess) {
                 message.error(data.errMsg)
             }
+
             dispath(
                 actions.kafkaMessage.initMessage({
                     topicId: kafkaUtil.buildTopicId(clusterId as string, topicName as string),
-                    message: (data as KafkaActionResultFetchMessage).messages as IKafkaMessage[]
+                    message: (data.messages || []) as IKafkaMessage[]
                 })
             )
         } catch (e) {
             message.error(`Fetch errred: ${(e as Error).message}`)
+        } finally {
+            if (currentRequestIdRef.current === requestId) {
+                currentRequestIdRef.current = null
+            }
+            setFetchLoading(false)
         }
-        setFetchLoading(false)
     }, [payload, clusterId, topicName, dispath, message])
 
-    const setPayloadValue = (v: number | string, key: keyof KafkaActionPayloadFetchMessage) => {
+    const cancelFetch = useCallback(async () => {
+        const requestId = currentRequestIdRef.current
+        if (!requestId) return
+        try {
+            await window.api.callKafkaAction({
+                action: 'cancel-fetch',
+                clusterId: parseInt(clusterId as string, 10),
+                requestId
+            })
+        } catch (e) {
+            message.error(`Cancel failed: ${(e as Error).message}`)
+        }
+    }, [clusterId, message])
+
+    const setPayloadValue = (
+        v: number | string | undefined,
+        key: keyof KafkaActionPayloadFetchMessage
+    ) => {
         setPayload((pre) => ({
             ...pre,
             [key]: v
@@ -284,21 +347,16 @@ export default function TopicMain() {
 
     const filterMessages = useCallback(() => {
         let result = [...messages]
-        // 按 Key 过滤
         if (searchOptions.key) {
             result = result.filter((msg) =>
                 msg.key?.toLowerCase().includes(searchOptions.key.toLowerCase())
             )
         }
-
-        // 按 Value 过滤
         if (searchOptions.value) {
             result = result.filter((msg) =>
                 msg.value?.toLowerCase().includes(searchOptions.value.toLowerCase())
             )
         }
-
-        // 按时间范围过滤
         if (searchOptions.startTime && searchOptions.endTime) {
             result = result.filter((msg) => {
                 const msgTime = msg.timestamp
@@ -333,32 +391,109 @@ export default function TopicMain() {
             }}
         >
             <Space orientation="vertical" size="large">
-                <Space size="large" align="center">
+                <Space size="middle" align="center" wrap>
                     <Space size="small" align="center">
-                        <Typography.Text strong>Fetch Count Per Paritition:</Typography.Text>
+                        <Typography.Text strong>Query Mode:</Typography.Text>
+                        <Select
+                            size="small"
+                            value={payload.queryMode}
+                            disabled={fetchLoading}
+                            onChange={(v: FetchQueryMode) => setPayloadValue(v, 'queryMode')}
+                            style={{ width: 120 }}
+                            options={[
+                                { value: 'count', label: 'By Count' },
+                                { value: 'timestamp', label: 'By Time' },
+                                { value: 'content', label: 'Content Match' }
+                            ]}
+                        />
+                    </Space>
+
+                    {payload.queryMode === 'timestamp' && (
+                        <Space size="small" align="center">
+                            <Typography.Text strong>Time:</Typography.Text>
+                            <DatePicker
+                                size="small"
+                                showTime
+                                disabled={fetchLoading}
+                                onChange={(date) =>
+                                    setPayloadValue(
+                                        date ? date.valueOf() : undefined,
+                                        'targetTimestamp'
+                                    )
+                                }
+                            />
+                        </Space>
+                    )}
+
+                    {payload.queryMode === 'content' && (
+                        <>
+                            <Space size="small" align="center">
+                                <Typography.Text strong>Match:</Typography.Text>
+                                <Select
+                                    size="small"
+                                    value={payload.matchMode}
+                                    disabled={fetchLoading}
+                                    onChange={(v: ContentMatchMode) =>
+                                        setPayloadValue(v, 'matchMode')
+                                    }
+                                    style={{ width: 95 }}
+                                    options={[
+                                        { value: 'contains', label: 'Contains' },
+                                        { value: 'regex', label: 'Regex' }
+                                    ]}
+                                />
+                            </Space>
+                            <Space size="small" align="center">
+                                <Typography.Text strong>Keyword:</Typography.Text>
+                                <Input
+                                    size="small"
+                                    disabled={fetchLoading}
+                                    value={payload.matchPattern}
+                                    placeholder={
+                                        payload.matchMode === 'regex'
+                                            ? 'Enter regex...'
+                                            : 'Enter keyword...'
+                                    }
+                                    style={{ width: 180 }}
+                                    onChange={(e) =>
+                                        setPayloadValue(e.target.value, 'matchPattern')
+                                    }
+                                />
+                            </Space>
+                        </>
+                    )}
+
+                    <Space size="small" align="center">
+                        <Typography.Text strong>
+                            {payload.queryMode === 'content' ? 'Match Count:' : 'Count/Partition:'}
+                        </Typography.Text>
                         <InputNumber
                             size="small"
+                            disabled={fetchLoading}
                             value={payload.count}
                             min={1}
-                            max={10000}
+                            max={1000000}
                             precision={0}
                             onChange={(v) => setPayloadValue(v as number, 'count')}
                         />
                     </Space>
+
                     <Space size="small" align="center">
                         <Typography.Text strong>Direction:</Typography.Text>
                         <Select
                             size="small"
+                            disabled={fetchLoading}
                             value={payload.direction}
                             onChange={(v) => setPayloadValue(v as string, 'direction')}
-                            style={{ width: 80 }}
+                            style={{ width: 85 }}
                             options={[
                                 { value: 'latest', label: 'latest' },
                                 { value: 'oldest', label: 'oldest' }
                             ]}
                         />
                     </Space>
-                    <Space>
+
+                    <Space size="small">
                         <Button
                             type="primary"
                             size="small"
@@ -368,8 +503,19 @@ export default function TopicMain() {
                         >
                             Fetch
                         </Button>
+                        {fetchLoading && (
+                            <Button
+                                danger
+                                size="small"
+                                icon={<StopOutlined />}
+                                onClick={cancelFetch}
+                            >
+                                Cancel
+                            </Button>
+                        )}
                     </Space>
                 </Space>
+
                 <Card
                     title={
                         <Space>
@@ -444,7 +590,6 @@ export default function TopicMain() {
                     columns={mergedColumns}
                     dataSource={filteredMessages}
                     tableLayout="fixed"
-                    // scroll={{ y: '100%' }}
                     pagination={{
                         placement: ['topEnd', 'bottomEnd']
                     }}

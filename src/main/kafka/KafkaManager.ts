@@ -3,20 +3,31 @@ import SASLConfService from '@main/db/service/SASLService'
 import {
     IKafkaMessage,
     KafkaActionResult,
+    KafkaActionResultCancelFetch,
     KafkaActionResultFetchMessage,
     KafkaActionResultFetchTopics,
     KafkaActionPayloadBase,
+    KafkaActionPayloadCancelFetch,
     KafkaActionPayloadFetchMessage,
     KafkaActionResultClearClient
 } from '@shared/types'
 import { BrowserWindow } from 'electron'
-import { Kafka, KafkaConfig, SASLOptions } from 'kafkajs'
-import _ from 'lodash'
+import { Consumer, Kafka, KafkaConfig, SASLOptions } from 'kafkajs'
+
+interface ActiveFetchTask {
+    canceled: boolean
+    timedOut: boolean
+    consumers: Set<Consumer>
+    cancel: () => Promise<void>
+}
 
 export default class KafkaManager {
     private readonly kafkaClients = new Map<number, Kafka>()
+    private readonly activeFetches = new Map<string, ActiveFetchTask>()
     private readonly kafkaClusterService = KafkaClusterService.instance()
     private readonly saslConfService = SASLConfService.instance()
+    private readonly FETCH_TIME_OUT_SECONDS = 50
+    private readonly CONTENT_MATCH_TIMEOUT_SECONDS = 10 * 60 // 10 minutes
 
     async getKafkaClient(clusterId: number): Promise<Kafka | null> {
         if (this.kafkaClients.get(clusterId)) {
@@ -67,6 +78,22 @@ export default class KafkaManager {
         }
     }
 
+    async cancelFetch({
+        clusterId,
+        requestId
+    }: KafkaActionPayloadCancelFetch): Promise<KafkaActionResultCancelFetch> {
+        const task = this.activeFetches.get(requestId)
+        if (task) {
+            await task.cancel()
+        }
+        return {
+            action: 'cancel-fetch',
+            clusterId,
+            requestId,
+            sucess: true
+        }
+    }
+
     async fetchTopics({
         clusterId
     }: KafkaActionPayloadBase): Promise<KafkaActionResultFetchTopics> {
@@ -99,9 +126,27 @@ export default class KafkaManager {
         }
     }
 
+    private buildMatcher(
+        matchMode: 'contains' | 'regex' = 'contains',
+        pattern: string = ''
+    ): (msg: IKafkaMessage) => boolean {
+        if (matchMode === 'regex') {
+            const reg = new RegExp(pattern)
+            return (msg) => reg.test(msg.value) || reg.test(msg.key)
+        }
+        const lower = pattern.toLowerCase()
+        return (msg) =>
+            msg.value.toLowerCase().includes(lower) || msg.key.toLowerCase().includes(lower)
+    }
+
     async fetchMessage({
+        requestId,
+        queryMode = 'count',
         direction,
         count,
+        targetTimestamp,
+        matchMode = 'contains',
+        matchPattern = '',
         topic,
         clusterId
     }: KafkaActionPayloadFetchMessage): Promise<KafkaActionResultFetchMessage> {
@@ -119,113 +164,238 @@ export default class KafkaManager {
             console.error(`No kafka cluster with id ${clusterId}`)
             return result
         }
-        const admin = kafka!.admin()
+
+        // Validate regex before connecting
+        let matcher: ((msg: IKafkaMessage) => boolean) | null = null
+        if (queryMode === 'content') {
+            try {
+                matcher = this.buildMatcher(matchMode, matchPattern)
+            } catch (e: unknown) {
+                result.sucess = false
+                result.errMsg = `Invalid regex: ${(e as Error).message}`
+                return result
+            }
+        }
+
+        const admin = kafka.admin()
         await admin.connect()
-        const topicOffsets = await admin.fetchTopicOffsets(topic)
-        await admin.disconnect()
+        let topicOffsets: { partition: number; low: string; high: string }[] = []
+        let timeOffsetsMap = new Map<number, number>()
+        try {
+            topicOffsets = await admin.fetchTopicOffsets(topic)
+            if (queryMode === 'timestamp' && typeof targetTimestamp === 'number') {
+                const timeOffsets = await admin.fetchTopicOffsetsByTimestamp(topic, targetTimestamp)
+                timeOffsets.forEach((item) => {
+                    timeOffsetsMap.set(item.partition, parseInt(item.offset, 10))
+                })
+            }
+        } finally {
+            await admin.disconnect()
+        }
 
         if (topicOffsets.length === 0) {
             result.sucess = false
             result.errMsg = `Offsets of topic ${topic} is empty`
-            console.log('topicOffsets lent is 0 ...')
             return result
         }
 
-        const fetchPromises = topicOffsets.map(async (partitionInfo) => {
-            const partition = partitionInfo.partition
-            const low = parseInt(partitionInfo.low)
-            const high = parseInt(partitionInfo.high)
-
-            let startOffset: number
-            let stopOffset: number
-            if (direction === 'oldest') {
-                startOffset = low
-                stopOffset = Math.min(startOffset + count, high)
-            } else {
-                startOffset = Math.max(low, high - count)
-                stopOffset = Math.min(startOffset + count, high)
+        const taskKey = requestId || `fetch-${Date.now()}-${Math.random()}`
+        const partitionResolvers = new Set<() => void>()
+        const task: ActiveFetchTask = {
+            canceled: false,
+            timedOut: false,
+            consumers: new Set<Consumer>(),
+            cancel: async () => {
+                if (task.canceled) return
+                task.canceled = true
+                const stops = Array.from(task.consumers).map(async (c) => {
+                    try {
+                        await c.stop()
+                    } catch {
+                        // ignore
+                    }
+                    try {
+                        await c.disconnect()
+                    } catch {
+                        // ignore
+                    }
+                })
+                task.consumers.clear()
+                partitionResolvers.forEach((resolve) => resolve())
+                partitionResolvers.clear()
+                await Promise.allSettled(stops)
             }
-            console.log(`offset range: `, startOffset, stopOffset)
+        }
+        this.activeFetches.set(taskKey, task)
 
-            if (startOffset == stopOffset) {
-                console.log('startOffset = stopOffset, resolved empty ...')
-                return new Promise<IKafkaMessage[]>((resolve, __) => resolve([]))
+        const timeoutSeconds =
+            queryMode === 'content'
+                ? this.CONTENT_MATCH_TIMEOUT_SECONDS
+                : this.FETCH_TIME_OUT_SECONDS
+
+        const globalTimeout = setTimeout(() => {
+            if (!task.canceled) {
+                task.timedOut = true
+                task.cancel().catch(() => {})
             }
-            const groupId = `kafka-shake-fetch-${topic}-${partition}-${Date.now()}-${Math.random()}`
-            const consumer = kafka!.consumer({ groupId, sessionTimeout: 30 * 1000 })
-            await consumer.connect()
-            await consumer.subscribe({ topic, fromBeginning: false })
+        }, timeoutSeconds * 1000)
 
-            const messages: IKafkaMessage[] = []
-            let receivedCount = 0
-            let resolvePromise: (value: IKafkaMessage[]) => void
-            let rejectPromise: (reason?: unknown) => void
-            const promise = new Promise<IKafkaMessage[]>((resolve, reject) => {
-                resolvePromise = resolve
-                rejectPromise = reject
-            })
+        try {
+            const fetchPromises = topicOffsets.map(async (partitionInfo) => {
+                const partition = partitionInfo.partition
+                const low = parseInt(partitionInfo.low, 10)
+                const high = parseInt(partitionInfo.high, 10)
 
-            const timeout = setTimeout(() => {
-                consumer.disconnect().catch(() => {})
-                rejectPromise(new Error(`Fetch timeout for partition ${partition}`))
-            }, 30 * 1000)
+                if (low >= high) {
+                    return []
+                }
 
-            const maxOffset = stopOffset == high ? high - 1 : stopOffset
-            console.log('maxOffset: ', maxOffset)
-            let messageOffset: number = -1
-            await consumer.run({
-                eachMessage: async ({ message }) => {
-                    console.log('message: ', message)
-                    messages.push({
-                        partition,
-                        offset: parseInt(message.offset),
-                        key: message.key?.toString() || '',
-                        value: message.value?.toString() || '',
-                        timestamp: parseInt(message.timestamp)
-                        // headers: message.headers
-                    })
-                    receivedCount++
-                    messageOffset = parseInt(message.offset)
-                    if (messageOffset >= maxOffset || receivedCount >= count) {
-                        clearTimeout(timeout)
-                        console.log('timeout cleared ...')
-                        consumer.pause([{ topic, partitions: [partition] }])
-                        setImmediate(async () => {
-                            console.log('partition finished, clear ...')
-                            await consumer.stop()
-                            console.log('consumer stoped ...')
-                            await consumer.disconnect()
-                            console.log('consumer disconnected ...')
-                            resolvePromise(messages)
-                        })
+                let startOffset: number
+                let maxOffset: number
+
+                if (queryMode === 'timestamp') {
+                    const tsOffset = timeOffsetsMap.get(partition)
+                    if (tsOffset === undefined || tsOffset < 0) {
+                        return []
+                    }
+                    if (direction === 'oldest') {
+                        startOffset = Math.max(low, Math.min(tsOffset, high))
+                        maxOffset = Math.min(startOffset + count - 1, high - 1)
+                    } else {
+                        const endExclusive = Math.min(tsOffset, high)
+                        startOffset = Math.max(low, endExclusive - count)
+                        maxOffset = endExclusive - 1
+                    }
+                } else if (queryMode === 'content') {
+                    if (direction === 'oldest') {
+                        startOffset = low
+                        maxOffset = high - 1
+                    } else {
+                        // Content match from latest starts from recent end; Kafka reads forward so scan from low..high-1
+                        startOffset = low
+                        maxOffset = high - 1
+                    }
+                } else {
+                    if (direction === 'oldest') {
+                        startOffset = low
+                        maxOffset = Math.min(startOffset + count - 1, high - 1)
+                    } else {
+                        startOffset = Math.max(low, high - count)
+                        maxOffset = Math.min(startOffset + count - 1, high - 1)
                     }
                 }
-            })
-            consumer.seek({ topic, partition, offset: startOffset.toString() })
-            return promise
-        })
 
-        const results = await Promise.allSettled(fetchPromises)
-        // console.log('results: ', JSON.stringify(results))
-        const allMessages: IKafkaMessage[] = []
-        const erroredPatitions: number[] = []
-        results.forEach((result, index) => {
-            if (result.status === 'fulfilled') {
-                allMessages.push(...result.value)
-            } else {
-                console.error(
-                    `Failed to fetch from partition ${topicOffsets[index].partition}:`,
-                    result.reason
-                )
-                erroredPatitions.push(topicOffsets[index].partition)
+                if (startOffset > maxOffset || startOffset >= high) {
+                    return []
+                }
+                if (task.canceled) {
+                    return []
+                }
+
+                const groupId = `kafka-shake-fetch-${topic}-${partition}-${Date.now()}-${Math.random()}`
+                const consumer = kafka.consumer({ groupId, sessionTimeout: 30 * 1000 })
+                task.consumers.add(consumer)
+                await consumer.connect()
+                await consumer.subscribe({ topic, fromBeginning: false })
+
+                const messages: IKafkaMessage[] = []
+                let matchedCount = 0
+                let finished = false
+                let resolvePromise!: (value: IKafkaMessage[]) => void
+                const promise = new Promise<IKafkaMessage[]>((resolve) => {
+                    resolvePromise = resolve
+                })
+
+                const finish = () => {
+                    if (finished) return
+                    finished = true
+                    partitionResolvers.delete(finish)
+                    consumer.pause([{ topic, partitions: [partition] }])
+                    setImmediate(async () => {
+                        try {
+                            await consumer.stop()
+                        } catch {
+                            // ignore
+                        }
+                        try {
+                            await consumer.disconnect()
+                        } catch {
+                            // ignore
+                        }
+                        task.consumers.delete(consumer)
+                        resolvePromise(messages)
+                    })
+                }
+                partitionResolvers.add(finish)
+
+                await consumer.run({
+                    eachMessage: async ({ message }) => {
+                        if (finished || task.canceled) {
+                            finish()
+                            return
+                        }
+                        const msgOffset = parseInt(message.offset, 10)
+                        const parsedMsg: IKafkaMessage = {
+                            partition,
+                            offset: msgOffset,
+                            key: message.key?.toString() || '',
+                            value: message.value?.toString() || '',
+                            timestamp: parseInt(message.timestamp, 10)
+                        }
+
+                        if (queryMode === 'content') {
+                            if (matcher && matcher(parsedMsg)) {
+                                messages.push(parsedMsg)
+                                matchedCount++
+                            }
+                            if (matchedCount >= count || msgOffset >= maxOffset) {
+                                finish()
+                            }
+                        } else {
+                            messages.push(parsedMsg)
+                            matchedCount++
+                            if (msgOffset >= maxOffset || matchedCount >= count) {
+                                finish()
+                            }
+                        }
+                    }
+                })
+
+                consumer.seek({ topic, partition, offset: startOffset.toString() })
+                return promise
+            })
+
+            const results = await Promise.allSettled(fetchPromises)
+            const allMessages: IKafkaMessage[] = []
+            results.forEach((res, index) => {
+                if (res.status === 'fulfilled') {
+                    allMessages.push(...res.value)
+                } else {
+                    console.error(
+                        `Failed to fetch from partition ${topicOffsets[index].partition}:`,
+                        res.reason
+                    )
+                }
+            })
+
+            allMessages.sort((a, b) => b.timestamp - a.timestamp)
+            result.messages = allMessages
+
+            if (task.timedOut) {
+                result.timeout = true
+                result.sucess = false
+                result.errMsg =
+                    queryMode === 'content'
+                        ? `Content match timeout after 10 minutes (${allMessages.length} matched messages returned)`
+                        : `Fetch messages timeout`
+            } else if (task.canceled) {
+                result.canceled = true
             }
-        })
-        allMessages.sort((a, b) =>b.timestamp - a.timestamp)
-        result.messages = allMessages
-        if (erroredPatitions.length) {
-            result.sucess = false
-            result.errMsg = `Fetch messages from partition ${erroredPatitions.join('、')} timeout`
+        } finally {
+            clearTimeout(globalTimeout)
+            this.activeFetches.delete(taskKey)
         }
+
         return result
     }
 

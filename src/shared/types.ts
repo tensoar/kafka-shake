@@ -2,6 +2,9 @@ export type Mechainsm = 'plain' | 'scram-sha-256' | 'scram-sha-512' | 'oauthbear
 
 export type SSLSourceType = 'file' | 'value'
 
+export type FetchQueryMode = 'count' | 'timestamp' | 'content'
+export type ContentMatchMode = 'contains' | 'regex'
+
 export interface IKafkaMessage {
     offset: number
     partition: number
@@ -17,6 +20,7 @@ export interface IKafkaMessageDiaptchType {
 
 export type KafkaAction =
     | 'fetch-message'
+    | 'cancel-fetch'
     | 'disconnect'
     | 'start-consumer'
     | 'stop-consumer'
@@ -33,10 +37,20 @@ export interface KafkaActionPayloadStartConsumer extends KafkaActionPayloadBase 
 
 export interface KafkaActionPayloadFetchMessage extends KafkaActionPayloadBase {
     action: 'fetch-message'
+    requestId?: string
+    queryMode: FetchQueryMode
     offset?: number
     direction: 'latest' | 'oldest'
     count: number
+    targetTimestamp?: number
+    matchMode?: ContentMatchMode
+    matchPattern?: string
     topic: string
+}
+
+export interface KafkaActionPayloadCancelFetch extends KafkaActionPayloadBase {
+    action: 'cancel-fetch'
+    requestId: string
 }
 
 export interface KafkaActionPayloadFectchTopics extends KafkaActionPayloadBase {
@@ -50,6 +64,7 @@ export interface KafkaActionPayloadClearClient extends KafkaActionPayloadBase {
 export type KafkaActionPayload =
     | KafkaActionPayloadStartConsumer
     | KafkaActionPayloadFetchMessage
+    | KafkaActionPayloadCancelFetch
     | KafkaActionPayloadFectchTopics
     | KafkaActionPayloadClearClient
 
@@ -69,6 +84,13 @@ export interface KafkaActionResultFetchMessage extends KafkaActionResultBase {
     action: 'fetch-message'
     topic: string
     messages: IKafkaMessage[]
+    canceled?: boolean
+    timeout?: boolean
+}
+
+export interface KafkaActionResultCancelFetch extends KafkaActionResultBase {
+    action: 'cancel-fetch'
+    requestId: string
 }
 
 export interface KafkaActionResultFetchTopics extends KafkaActionResultBase {
@@ -83,5 +105,6 @@ export interface KafkaActionResultClearClient extends KafkaActionResultBase {
 export type KafkaActionResult =
     | KafkaActionResultStartConsumer
     | KafkaActionResultFetchMessage
+    | KafkaActionResultCancelFetch
     | KafkaActionResultFetchTopics
     | KafkaActionResultClearClient
