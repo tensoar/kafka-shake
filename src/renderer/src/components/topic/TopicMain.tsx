@@ -57,6 +57,7 @@ import { ColumnsType } from 'antd/es/table'
 import MessageDetail from './MessageDetail'
 import PublishPanel from './PublishPanel'
 import MessageChartPanel from './MessageChartPanel'
+import ExportModal from './ExportModal'
 import { exportMessagesToCsv, exportMessagesToXlsx } from '@renderer/util/exportUtil'
 import { useI18n } from '@renderer/i18n/useI18n'
 import { RootState } from '@renderer/redux/store'
@@ -76,6 +77,7 @@ export default function TopicMain() {
     const [filteredMessages, setFilteredMessages] = useState<IKafkaMessage[]>([])
     const [detailRecord, setDetailRecord] = useState<IKafkaMessage | null>(null)
     const [detailModeOpen, setDetailModeOpen] = useState(false)
+    const [exportModalOpen, setExportModalOpen] = useState(false)
     const [fetchLoading, setFetchLoading] = useState(false)
     const [liveActive, setLiveActive] = useState(false)
     const [liveStarting, setLiveStarting] = useState(false)
@@ -919,6 +921,21 @@ export default function TopicMain() {
                                                 icon: <FileExcelOutlined style={{ color: '#10b981' }} />,
                                                 label: t('export.xlsx'),
                                                 onClick: () => handleExport('xlsx')
+                                            },
+                                            {
+                                                type: 'divider'
+                                            },
+                                            {
+                                                key: 'custom',
+                                                icon: <FilterOutlined />,
+                                                label: t('export.customMenu'),
+                                                onClick: () => {
+                                                    if (filteredMessages.length === 0) {
+                                                        message.warning(t('export.empty'))
+                                                        return
+                                                    }
+                                                    setExportModalOpen(true)
+                                                }
                                             }
                                         ]
                                     }}
@@ -1130,6 +1147,13 @@ export default function TopicMain() {
                     </div>
                 </>
             )}
+
+            <ExportModal
+                open={exportModalOpen}
+                messages={filteredMessages}
+                topicName={(topicName as string) || 'messages'}
+                onClose={() => setExportModalOpen(false)}
+            />
 
             <Modal
                 title={<Space size={8}><FileTextOutlined style={{ color: token.colorPrimary }} /><span>{t('detail.title')}</span></Space>}

@@ -1,6 +1,27 @@
 import { IKafkaMessage } from '@shared/types'
 import { DateTime } from 'luxon'
 
+export interface CustomExportColumn {
+    /** Display column header in the exported file (defaults to path if empty) */
+    header?: string
+    /** Extraction path such as "msg.a", "user.name", "items[0].id" */
+    path: string
+}
+
+export interface ExportOptions {
+    customColumns?: CustomExportColumn[]
+    /** When true and parsed message value is a JSON array, each element becomes a row */
+    unwindArray?: boolean
+    /** When false, omit the original full Value column (default: true) */
+    keepRawValue?: boolean
+}
+
+export interface ExportTableData {
+    headers: string[]
+    rows: Array<Array<string | number>>
+    rowTypes: Array<'number' | 'string'>
+}
+
 function formatExportTime(ts: number): string {
     if (!ts || Number.isNaN(ts)) return ''
     return DateTime.fromMillis(ts).toFormat('yyyy-LL-dd HH:mm:ss.SSS')
@@ -34,20 +55,161 @@ export function buildExportFilename(topic: string, ext: 'csv' | 'xlsx'): string 
     return `${sanitizeFilename(topic)}_${stamp}.${ext}`
 }
 
-export function exportMessagesToCsv(messages: IKafkaMessage[], topic: string): void {
-    const headers = ['Partition', 'Offset', 'Key', 'Value', 'Timestamp', 'TimestampMs']
-    const rows = messages.map((m) => [
-        escapeCsvCell(m.partition),
-        escapeCsvCell(m.offset),
-        escapeCsvCell(m.key || ''),
-        escapeCsvCell(m.value || ''),
-        escapeCsvCell(formatExportTime(m.timestamp)),
-        escapeCsvCell(m.timestamp)
-    ])
+function parsePathTokens(rawPath: string): string[] {
+    const cleaned = rawPath.trim()
+    if (!cleaned) return []
+    const tokens: string[] = []
+    const re = /([^.[\]]+)|\[(\d+)\]/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(cleaned)) !== null) {
+        tokens.push(m[1] !== undefined ? m[1] : m[2])
+    }
+    return tokens
+}
+
+function extractByTokens(obj: unknown, tokens: string[]): string | number {
+    let curr: unknown = obj
+    for (const token of tokens) {
+        if (curr === null || curr === undefined || typeof curr !== 'object') {
+            return ''
+        }
+        if (Array.isArray(curr)) {
+            const idx = Number(token)
+            if (!Number.isInteger(idx) || idx < 0 || idx >= curr.length) {
+                return ''
+            }
+            curr = curr[idx]
+        } else {
+            const record = curr as Record<string, unknown>
+            if (!Object.prototype.hasOwnProperty.call(record, token)) {
+                return ''
+            }
+            curr = record[token]
+        }
+    }
+    if (curr === null || curr === undefined) return ''
+    if (typeof curr === 'number') return Number.isFinite(curr) ? curr : ''
+    if (typeof curr === 'boolean') return String(curr)
+    if (typeof curr === 'string') return curr
+    try {
+        return JSON.stringify(curr)
+    } catch {
+        return ''
+    }
+}
+
+export function extractFieldValue(obj: unknown, rawPath: string): string | number {
+    if (obj === null || obj === undefined) return ''
+    const tokens = parsePathTokens(rawPath)
+    if (tokens.length === 0) return ''
+
+    // Support optional leading "msg." / "value." alias unless the JSON object itself has that key
+    if (
+        tokens.length > 1 &&
+        (tokens[0] === 'msg' || tokens[0] === 'value') &&
+        typeof obj === 'object' &&
+        !Array.isArray(obj) &&
+        !Object.prototype.hasOwnProperty.call(obj as Record<string, unknown>, tokens[0])
+    ) {
+        return extractByTokens(obj, tokens.slice(1))
+    }
+
+    return extractByTokens(obj, tokens)
+}
+
+export function buildExportTable(
+    messages: IKafkaMessage[],
+    options?: ExportOptions
+): ExportTableData {
+    const customColumns = (options?.customColumns || []).filter((c) => c.path.trim().length > 0)
+    const unwindArray = Boolean(options?.unwindArray)
+    const keepRawValue = options?.keepRawValue !== false
+
+    const headers: string[] = ['Partition', 'Offset', 'Key']
+    const rowTypes: Array<'number' | 'string'> = ['number', 'number', 'string']
+
+    if (keepRawValue) {
+        headers.push('Value')
+        rowTypes.push('string')
+    }
+
+    for (const col of customColumns) {
+        headers.push(col.header?.trim() || col.path.trim())
+        rowTypes.push('string')
+    }
+
+    headers.push('Timestamp', 'TimestampMs')
+    rowTypes.push('string', 'number')
+
+    const needParse = customColumns.length > 0 || unwindArray
+    const rows: Array<Array<string | number>> = []
+
+    for (const m of messages) {
+        const tsFormatted = formatExportTime(m.timestamp)
+        let parsedOk = false
+        let parsedVal: unknown = null
+
+        if (needParse) {
+            try {
+                parsedVal = JSON.parse(m.value)
+                parsedOk = true
+            } catch {
+                parsedOk = false
+                parsedVal = null
+            }
+        }
+
+        if (unwindArray && parsedOk && Array.isArray(parsedVal) && parsedVal.length > 0) {
+            for (const item of parsedVal) {
+                const row: Array<string | number> = [m.partition, m.offset, m.key || '']
+                if (keepRawValue) {
+                    if (typeof item === 'string') {
+                        row.push(item)
+                    } else {
+                        try {
+                            row.push(JSON.stringify(item))
+                        } catch {
+                            row.push('')
+                        }
+                    }
+                }
+                for (const col of customColumns) {
+                    row.push(extractFieldValue(item, col.path))
+                }
+                row.push(tsFormatted, m.timestamp)
+                rows.push(row)
+            }
+        } else {
+            const row: Array<string | number> = [m.partition, m.offset, m.key || '']
+            if (keepRawValue) {
+                row.push(m.value || '')
+            }
+            for (const col of customColumns) {
+                row.push(parsedOk ? extractFieldValue(parsedVal, col.path) : '')
+            }
+            row.push(tsFormatted, m.timestamp)
+            rows.push(row)
+        }
+    }
+
+    return { headers, rows, rowTypes }
+}
+
+export function exportMessagesToCsv(
+    messages: IKafkaMessage[],
+    topic: string,
+    options?: ExportOptions
+): number {
+    const { headers, rows } = buildExportTable(messages, options)
     const csvContent =
-        '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n')
+        '\uFEFF' +
+        [
+            headers.map((h) => escapeCsvCell(h)).join(','),
+            ...rows.map((r) => r.map((cell) => escapeCsvCell(cell)).join(','))
+        ].join('\r\n')
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     triggerDownload(blob, buildExportFilename(topic, 'csv'))
+    return rows.length
 }
 
 // ---------- Zero-dependency spec-compliant XLSX (OpenXML inside STORE ZIP) ----------
@@ -74,8 +236,8 @@ function colLetter(index: number): string {
     return name
 }
 
-function buildWorksheetXml(messages: IKafkaMessage[]): string {
-    const headers = ['Partition', 'Offset', 'Key', 'Value', 'Timestamp', 'TimestampMs']
+function buildWorksheetXml(table: ExportTableData): string {
+    const { headers, rows, rowTypes } = table
     const headerCells = headers
         .map(
             (h, c) =>
@@ -85,31 +247,41 @@ function buildWorksheetXml(messages: IKafkaMessage[]): string {
 
     const rowsXml: string[] = [`<row r="1">${headerCells}</row>`]
 
-    for (let i = 0; i < messages.length; i++) {
-        const m = messages[i]
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]
         const r = i + 2
-        const cells = [
-            `<c r="A${r}" t="n"><v>${m.partition}</v></c>`,
-            `<c r="B${r}" t="n"><v>${m.offset}</v></c>`,
-            `<c r="C${r}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(m.key || '')}</t></is></c>`,
-            `<c r="D${r}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(m.value || '')}</t></is></c>`,
-            `<c r="E${r}" t="inlineStr"><is><t>${xmlEscape(formatExportTime(m.timestamp))}</t></is></c>`,
-            `<c r="F${r}" t="n"><v>${m.timestamp}</v></c>`
-        ].join('')
+        const cells = row
+            .map((val, c) => {
+                const ref = `${colLetter(c)}${r}`
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                    return `<c r="${ref}" t="n"><v>${val}</v></c>`
+                }
+                const strVal = String(val ?? '')
+                return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(strVal)}</t></is></c>`
+            })
+            .join('')
         rowsXml.push(`<row r="${r}">${cells}</row>`)
     }
+
+    const colsXml = headers
+        .map((h, c) => {
+            let width = 20
+            if (h === 'Partition') width = 12
+            else if (h === 'Offset') width = 14
+            else if (h === 'Key') width = 24
+            else if (h === 'Value') width = 56
+            else if (h === 'Timestamp') width = 26
+            else if (h === 'TimestampMs') width = 18
+            else if (rowTypes[c] === 'number') width = 16
+            else width = Math.max(16, Math.min(36, h.length * 1.4 + 8))
+            return `<col min="${c + 1}" max="${c + 1}" width="${width.toFixed(1)}" customWidth="1"/>`
+        })
+        .join('')
 
     return (
         `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
         `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-        `<cols>` +
-        `<col min="1" max="1" width="12" customWidth="1"/>` +
-        `<col min="2" max="2" width="14" customWidth="1"/>` +
-        `<col min="3" max="3" width="24" customWidth="1"/>` +
-        `<col min="4" max="4" width="60" customWidth="1"/>` +
-        `<col min="5" max="5" width="26" customWidth="1"/>` +
-        `<col min="6" max="6" width="18" customWidth="1"/>` +
-        `</cols>` +
+        `<cols>${colsXml}</cols>` +
         `<sheetData>${rowsXml.join('')}</sheetData>` +
         `</worksheet>`
     )
@@ -223,7 +395,12 @@ function buildZip(files: Array<{ name: string; content: string }>): Uint8Array {
     return output
 }
 
-export function exportMessagesToXlsx(messages: IKafkaMessage[], topic: string): void {
+export function exportMessagesToXlsx(
+    messages: IKafkaMessage[],
+    topic: string,
+    options?: ExportOptions
+): number {
+    const table = buildExportTable(messages, options)
     const contentTypesXml =
         `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
         `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
@@ -274,7 +451,7 @@ export function exportMessagesToXlsx(messages: IKafkaMessage[], topic: string): 
         `</cellXfs>` +
         `</styleSheet>`
 
-    const worksheetXml = buildWorksheetXml(messages)
+    const worksheetXml = buildWorksheetXml(table)
 
     const zipBytes = buildZip([
         { name: '[Content_Types].xml', content: contentTypesXml },
@@ -289,4 +466,5 @@ export function exportMessagesToXlsx(messages: IKafkaMessage[], topic: string): 
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     })
     triggerDownload(blob, buildExportFilename(topic, 'xlsx'))
+    return table.rows.length
 }
