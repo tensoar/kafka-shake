@@ -14,29 +14,30 @@ export default function Main(): React.JSX.Element {
             style={{
                 height: '100vh',
                 width: '100vw',
-                padding: '5px 5px 5px 5px',
-                background: colorBgLayout
+                padding: '8px',
+                background: colorBgLayout,
+                gap: '8px'
             }}
         >
             <Sider
-                width={300}
+                width={296}
                 style={{
                     height: '100%',
                     borderRadius: borderRadiusLG,
                     overflow: 'hidden',
-                    background: colorBgLayout
+                    background: 'transparent'
                 }}
             >
                 <SiderMain />
             </Sider>
             <Content
+                className="ks-panel-shell common-scroll-container"
                 style={{
-                    marginLeft: '6px',
                     height: '100%',
                     width: '100%',
                     background: colorBgContainer,
                     borderRadius: borderRadiusLG,
-                    padding: '10px',
+                    padding: '16px',
                     overflow: 'auto'
                 }}
             >

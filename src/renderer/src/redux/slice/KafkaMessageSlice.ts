@@ -1,12 +1,12 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit'
-import { IKafkaMessage, IKafkaMessageDiaptchType } from '@shared/types';
+import { IKafkaMessage, IKafkaMessageDiaptchType } from '@shared/types'
 import _ from 'lodash'
 
 export interface KafkaMessageState {
     [topicId: string]: IKafkaMessage[]
 }
 
-const maxMessageCacheSize = 20000;
+const DEFAULT_MAX_CACHE_SIZE = 10000
 
 const initialState: KafkaMessageState = {}
 
@@ -15,16 +15,17 @@ const kafkaMessageSlice = createSlice({
     initialState: initialState,
     reducers: {
         addMessage: (state, action: PayloadAction<IKafkaMessageDiaptchType>) => {
-            const { topicId, message } = action.payload
-            const exitsMessages = state[topicId] || []
+            const { topicId, message, maxSize } = action.payload
+            const limit = typeof maxSize === 'number' && maxSize > 0 ? maxSize : DEFAULT_MAX_CACHE_SIZE
+            const existingMessages = state[topicId] || []
             let newMessages: IKafkaMessage[]
             if (_.isArray(message)) {
-                newMessages = [...message, ...exitsMessages]
+                newMessages = [...message, ...existingMessages]
             } else {
-                newMessages = [message, ...exitsMessages]
+                newMessages = [message, ...existingMessages]
             }
-            if (newMessages.length > maxMessageCacheSize) {
-                newMessages = newMessages.slice(maxMessageCacheSize)
+            if (newMessages.length > limit) {
+                newMessages = newMessages.slice(0, limit)
             }
             state[topicId] = newMessages
         },
@@ -32,9 +33,9 @@ const kafkaMessageSlice = createSlice({
         initMessage: (state, action: PayloadAction<IKafkaMessageDiaptchType>) => {
             const { topicId, message } = action.payload
             if (_.isArray(message)) {
-                state[topicId] = action.payload.message as IKafkaMessage[]
+                state[topicId] = message
             } else {
-                state[topicId] = [action.payload.message as IKafkaMessage]
+                state[topicId] = [message]
             }
         },
 

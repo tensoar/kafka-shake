@@ -17,7 +17,8 @@ export default function SiderMain(): React.JSX.Element {
                 flexDirection: 'column',
                 height: '100%',
                 width: '100%',
-                overflow: 'hidden'
+                overflow: 'hidden',
+                gap: '8px'
             }}
         >
             <div style={{ flexShrink: 0 }}>
@@ -27,15 +28,14 @@ export default function SiderMain(): React.JSX.Element {
                 style={{
                     flex: 1,
                     minHeight: 0,
-                    padding: '8px 8px 8px 8px',
-                    marginTop: 6,
+                    padding: '10px 8px',
                     overflow: 'auto',
                     display: 'flex',
                     flexDirection: 'column',
                     background: colorBgContainer,
                     borderRadius: borderRadiusLG
                 }}
-                className="common-scroll-container"
+                className="common-scroll-container ks-panel-shell"
             >
                 <ClusterTree
                     onClusterChecked={(checkedKeys) => {

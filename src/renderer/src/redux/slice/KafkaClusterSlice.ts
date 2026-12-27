@@ -7,6 +7,7 @@ export interface ClusterTreeState {
     selectedClusterId: number
     selectedTopic: string
 }
+
 export interface SetClusterTopics {
     clusterId: number
     topics: string[]
@@ -32,6 +33,13 @@ const clusterToTreeNode = (cluster: AbsKafkaCluster): ClusterTreeNode => {
                 type: 'cluster-info'
             },
             {
+                title: 'Cluster Config',
+                key: 'cluster_config-' + cluster.id,
+                checkable: false,
+                isLeaf: true,
+                type: 'cluster-config'
+            },
+            {
                 title: 'Topics',
                 key: 'topics-' + cluster.id,
                 checkable: false,
@@ -39,12 +47,6 @@ const clusterToTreeNode = (cluster: AbsKafkaCluster): ClusterTreeNode => {
                 isLeaf: false,
                 children: []
             }
-            // {
-            //     title: 'Consumers',
-            //     key: 'consumers-' + cluster.id,
-            //     checkable: false,
-            //     type: 'cluster-consumer'
-            // }
         ]
     }
 }
@@ -60,10 +62,21 @@ const kafkaClusterSlice = createSlice({
             state.clustersTree = [...state.clustersTree, clusterToTreeNode(action.payload)]
         },
         updateCluster: (state, action: PayloadAction<AbsKafkaCluster>) => {
-            const clusters = [...state.clustersTree]
-            const index = clusters.findIndex((cluster) => cluster.key === action.payload.id)
+            const index = state.clustersTree.findIndex(
+                (cluster) => cluster.key === action.payload.id
+            )
             if (index > -1) {
-                clusters[index] = clusterToTreeNode(action.payload)
+                const existing = state.clustersTree[index]
+                const updated = clusterToTreeNode(action.payload)
+                // Preserve already loaded topics children
+                const oldTopics = existing.children?.find((it) => it.type === 'cluster-topic')
+                const newTopics = updated.children?.find((it) => it.type === 'cluster-topic')
+                if (oldTopics && newTopics && oldTopics.children && oldTopics.children.length > 0) {
+                    newTopics.children = oldTopics.children
+                }
+                const nextTree = [...state.clustersTree]
+                nextTree[index] = updated
+                state.clustersTree = nextTree
             }
         },
         removeCluster: (state, action: PayloadAction<number | number[]>) => {
@@ -86,11 +99,11 @@ const kafkaClusterSlice = createSlice({
         setClusterTopics: (state, action: PayloadAction<SetClusterTopics>) => {
             const { clusterId, topics } = action.payload
             const clusterNode = state.clustersTree.find((it) => it.key === clusterId)
-            if (!clusterNode) {
+            if (!clusterNode || !clusterNode.children) {
                 console.log(`No cluster node was found with id: `, clusterId)
                 return
             }
-            const topicsNode = clusterNode?.children.find(
+            const topicsNode = clusterNode.children.find(
                 (it) => it.key == `topics-` + clusterId
             ) as ClusterTreeNode
             if (!topicsNode) {
@@ -102,6 +115,7 @@ const kafkaClusterSlice = createSlice({
                 isLeaf: true,
                 key: clusterId + ':' + t,
                 checkable: false,
+                className: 'ks-tree-topic-item',
                 type: 'topic-item'
             }))
             state.clustersTree = [...state.clustersTree]

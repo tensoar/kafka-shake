@@ -1,6 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import { KafkaActionPayload } from '@shared/types'
+import { IKafkaMessageDiaptchType, KafkaActionPayload } from '@shared/types'
 
 // Custom APIs for renderer
 const api = {
@@ -9,12 +9,18 @@ const api = {
     },
     callKafkaAction: (payload: KafkaActionPayload) => {
         return ipcRenderer.invoke('kafka-action', payload)
+    },
+    onLiveMessage: (callback: (data: IKafkaMessageDiaptchType) => void) => {
+        const listener = (_event: IpcRendererEvent, data: IKafkaMessageDiaptchType) => {
+            callback(data)
+        }
+        ipcRenderer.on('kafka-live-message', listener)
+        return () => {
+            ipcRenderer.removeListener('kafka-live-message', listener)
+        }
     }
 }
 
-// Use `contextBridge` APIs to expose Electron APIs to
-// renderer only if context isolation is enabled, otherwise
-// just add to the DOM global.
 if (process.contextIsolated) {
     try {
         contextBridge.exposeInMainWorld('electron', electronAPI)
