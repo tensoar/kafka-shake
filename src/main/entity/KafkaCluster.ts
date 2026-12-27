@@ -19,5 +19,5 @@ export default class KafkaCluster implements IKafkaCluster {
     useSSL: boolean = false
 
     @Column({ name: 'sasl', type: 'text' })
-    saslMechanism: 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512' = 'none'
+    saslMechanism: 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512' | 'oauthbearer' = 'none'
 }

@@ -5,6 +5,8 @@ import ServiceProxy from '@renderer/util/ServiceProxy'
 import { ServiceName } from '@shared/service/Constants'
 import IKafkaClusterService from '@shared/service/IKafkaClusterService'
 import ISASLConfService from '@shared/service/ISASLConfService'
+import SSLConf from '@shared/entity/SSLConf'
+import ISSLConfService from '@shared/service/ISSLConfService'
 import { Card, Form, Space, Tag, Typography, App as AntApp, theme } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
 import { ClusterFormValues } from '../forms/types'
@@ -17,6 +19,7 @@ const kafkaClusterService = ServiceProxy.get<IKafkaClusterService>(
     ServiceName.KAFKA_CLUSTER_SERVICE
 )
 const saslConfService = ServiceProxy.get<ISASLConfService>(ServiceName.SASL_CONF_SERVICE)
+const sslConfService = ServiceProxy.get<ISSLConfService>(ServiceName.SSL_CONF_SERVICE)
 
 const normalizeBrokers = (brokers: string | string[]): string[] => {
     if (Array.isArray(brokers)) {
@@ -43,9 +46,10 @@ export default function ClusterMain() {
         const setFieldValues = async () => {
             const id = parseInt(clusterId as string, 10)
             if (Number.isNaN(id)) return
-            const [cluster, saslConf] = await Promise.all([
+            const [cluster, saslConf, sslConf] = await Promise.all([
                 kafkaClusterService.findOneById(id),
-                saslConfService.findFirstBy({ clusterId: id })
+                saslConfService.findFirstBy({ clusterId: id }),
+                sslConfService.findFirstBy({ clusterId: id })
             ])
             const formValue: ClusterFormValues = {
                 clusterName: '',
@@ -54,7 +58,13 @@ export default function ClusterMain() {
                 clientId: '',
                 saslMechanism: 'none',
                 saslUsername: '',
-                saslPassword: ''
+                saslPassword: '',
+                saslToken: '',
+                sslRejectUnauthorized: true,
+                sslCa: '',
+                sslCert: '',
+                sslKey: '',
+                sslPassphrase: ''
             }
             if (cluster) {
                 setCurrentName(cluster.clusterName)
@@ -69,6 +79,11 @@ export default function ClusterMain() {
             if (saslConf) {
                 formValue.saslUsername = saslConf.username
             }
+            if (sslConf) {
+                formValue.sslRejectUnauthorized = sslConf.rejectUnauthorized !== false
+                formValue.sslCa = sslConf.ca || ''
+                formValue.sslCert = sslConf.cert || ''
+            }
             clusterForm.setFieldsValue(formValue)
         }
         setFieldValues()
@@ -79,9 +94,10 @@ export default function ClusterMain() {
             const id = parseInt(clusterId as string, 10)
             setClusterFormLoading(true)
             try {
-                const [cluster, saslConf] = await Promise.all([
+                const [cluster, saslConf, sslConf] = await Promise.all([
                     kafkaClusterService.findOneById(id),
-                    saslConfService.findFirstBy({ clusterId: id })
+                    saslConfService.findFirstBy({ clusterId: id }),
+                    sslConfService.findFirstBy({ clusterId: id })
                 ])
                 if (!cluster) {
                     throw new Error('Cluster not found')
@@ -96,11 +112,31 @@ export default function ClusterMain() {
                 if (cluster.saslMechanism !== 'none') {
                     const saslConfToUpdate = saslConf || AbsSASALConf.createDefault()
                     saslConfToUpdate.clusterId = clusterUpdated.id!
-                    saslConfToUpdate.username = formValue.saslUsername!
-                    if (formValue.saslPassword) {
-                        saslConfToUpdate.password = formValue.saslPassword
+                    if (cluster.saslMechanism === 'oauthbearer') {
+                        if (formValue.saslToken) {
+                            saslConfToUpdate.token = formValue.saslToken
+                        }
+                    } else {
+                        saslConfToUpdate.username = formValue.saslUsername || ''
+                        if (formValue.saslPassword) {
+                            saslConfToUpdate.password = formValue.saslPassword
+                        }
                     }
                     await saslConfService.saveOne(saslConfToUpdate)
+                }
+                if (cluster.useSSL) {
+                    const sslConfToUpdate = sslConf || SSLConf.createDefault()
+                    sslConfToUpdate.clusterId = clusterUpdated.id!
+                    sslConfToUpdate.rejectUnauthorized = formValue.sslRejectUnauthorized !== false
+                    sslConfToUpdate.ca = formValue.sslCa || ''
+                    sslConfToUpdate.cert = formValue.sslCert || ''
+                    if (formValue.sslKey) {
+                        sslConfToUpdate.key = formValue.sslKey
+                    }
+                    if (formValue.sslPassphrase) {
+                        sslConfToUpdate.passphrase = formValue.sslPassphrase
+                    }
+                    await sslConfService.saveOne(sslConfToUpdate)
                 }
                 await window.api.callKafkaAction({
                     clusterId: id,

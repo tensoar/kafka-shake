@@ -173,8 +173,13 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
     const [smoothCurve, setSmoothCurve] = useState(true)
     const [showPoints, setShowPoints] = useState(false)
 
+    // Cache compiled transform functions by body string to avoid recompiling on every live tick
+    const fnCacheRef = useRef<Map<string, ReturnType<typeof compileSeriesFn>>>(new Map())
+    const aceEditorRef = useRef<AceEditor | null>(null)
+
     // Function editor modal
     const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null)
+    const [isCreatingNew, setIsCreatingNew] = useState(false)
     const [draftName, setDraftName] = useState('')
     const [draftColor, setDraftColor] = useState(SERIES_COLORS[0])
     const [draftFnBody, setDraftFnBody] = useState(DEFAULT_FN_BODY)
@@ -213,7 +218,12 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
 
     const evaluatedSeries: EvaluatedSeries[] = useMemo(() => {
         return seriesList.map((cfg) => {
-            const { fn, error } = compileSeriesFn(cfg.fnBody)
+            let compiled = fnCacheRef.current.get(cfg.fnBody)
+            if (!compiled) {
+                compiled = compileSeriesFn(cfg.fnBody)
+                fnCacheRef.current.set(cfg.fnBody, compiled)
+            }
+            const { fn, error } = compiled
             if (!fn) {
                 return {
                     config: cfg,
@@ -384,6 +394,7 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
     }, [hoverTimestamp, visibleSeries, domain])
 
     const openEditModal = (cfg: ChartSeriesConfig) => {
+        setIsCreatingNew(false)
         setEditingSeriesId(cfg.id)
         setDraftName(cfg.name)
         setDraftColor(cfg.color)
@@ -393,37 +404,53 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
 
     const handleAddSeries = () => {
         const nextIdx = seriesList.length
-        const newSeries: ChartSeriesConfig = {
-            id: `series-${Date.now()}`,
-            name: `Series ${nextIdx + 1}`,
-            color: SERIES_COLORS[nextIdx % SERIES_COLORS.length],
-            visible: true,
-            fnBody: DEFAULT_FN_BODY
-        }
-        setSeriesList((prev) => [...prev, newSeries])
-        openEditModal(newSeries)
+        setIsCreatingNew(true)
+        setEditingSeriesId(`series-${Date.now()}`)
+        setDraftName(`Series ${nextIdx + 1}`)
+        setDraftColor(SERIES_COLORS[nextIdx % SERIES_COLORS.length])
+        setDraftFnBody(DEFAULT_FN_BODY)
+        setDraftError(null)
+    }
+
+    const closeModal = () => {
+        setEditingSeriesId(null)
+        setIsCreatingNew(false)
+        setDraftError(null)
     }
 
     const handleSaveDraft = () => {
         if (!editingSeriesId) return
-        const { error } = compileSeriesFn(draftFnBody)
-        if (error) {
-            setDraftError(error)
+        const finalFnBody = aceEditorRef.current?.editor?.getValue() ?? draftFnBody
+        const compiled = compileSeriesFn(finalFnBody)
+        if (compiled.error) {
+            setDraftError(compiled.error)
             return
         }
-        setSeriesList((prev) =>
-            prev.map((s) =>
-                s.id === editingSeriesId
-                    ? {
-                          ...s,
-                          name: draftName.trim() || s.name,
-                          color: draftColor,
-                          fnBody: draftFnBody
-                      }
-                    : s
+        fnCacheRef.current.set(finalFnBody, compiled)
+        if (isCreatingNew) {
+            const newSeries: ChartSeriesConfig = {
+                id: editingSeriesId,
+                name: draftName.trim() || `Series ${seriesList.length + 1}`,
+                color: draftColor,
+                visible: true,
+                fnBody: finalFnBody
+            }
+            setSeriesList((prev) => [...prev, newSeries])
+        } else {
+            setSeriesList((prev) =>
+                prev.map((s) =>
+                    s.id === editingSeriesId
+                        ? {
+                              ...s,
+                              name: draftName.trim() || s.name,
+                              color: draftColor,
+                              fnBody: finalFnBody
+                          }
+                        : s
+                )
             )
-        )
-        setEditingSeriesId(null)
+        }
+        closeModal()
     }
 
     const toggleSeriesVisible = (id: string) => {
@@ -960,7 +987,7 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
                         <span>{t('chart.fnModalTitle')}</span>
                     </Space>
                 }
-                onCancel={() => setEditingSeriesId(null)}
+                onCancel={closeModal}
                 onOk={handleSaveDraft}
                 okText={
                     <Space size={4}>
@@ -1022,6 +1049,8 @@ export default function MessageChartPanel({ messages }: MessageChartPanelProps):
                             {'function transform(value, msg) {'}
                         </div>
                         <AceEditor
+                            ref={aceEditorRef}
+                            key={editingSeriesId || 'chart-fn-editor'}
                             name="chart-fn-editor"
                             mode="javascript"
                             theme={isDark ? 'monokai' : 'github'}

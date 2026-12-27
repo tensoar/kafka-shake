@@ -8,6 +8,8 @@ import KafkaClusterService from './db/service/KafkaClusterService'
 import ServiceRegistry from './db/ServiceRegistry'
 import { ServiceName } from '@shared/service/Constants'
 import SASLConfService from './db/service/SASLService'
+import AppSettingService from './db/service/AppSettingService'
+import SSLConfService from './db/service/SSLConfService'
 import { KafkaActionPayload } from '@shared/types'
 import KafkaManager from './kafka/KafkaManager'
 
@@ -69,6 +71,8 @@ app.whenReady().then(async () => {
 
     ServiceRegistry.register(ServiceName.KAFKA_CLUSTER_SERVICE, KafkaClusterService.instance())
     ServiceRegistry.register(ServiceName.SASL_CONF_SERVICE, SASLConfService.instance())
+    ServiceRegistry.register(ServiceName.APP_SETTING_SERVICE, AppSettingService.instance())
+    ServiceRegistry.register(ServiceName.SSL_CONF_SERVICE, SSLConfService.instance())
 
     kafkaManager = new KafkaManager()
 

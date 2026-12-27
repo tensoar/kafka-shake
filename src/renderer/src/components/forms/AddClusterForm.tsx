@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ClusterFormProps } from './types'
-import { Alert, Button, Col, Form, Input, Row, Select, Space, Switch, Tag } from 'antd'
+import { Alert, Button, Col, Form, Input, Row, Select, Space, Switch, Tag, Typography } from 'antd'
 import { ApiOutlined, PlusOutlined, SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons'
 import { useI18n } from '@renderer/i18n/useI18n'
 import { KafkaActionResultTestConnection } from '@shared/types'
@@ -24,7 +24,9 @@ export default function ClusterForm({
     const { t } = useI18n()
     const saslMechanism = Form.useWatch('saslMechanism', form)
     const useSSL = Form.useWatch('useSSL', form)
-    const showSaslCreds = saslMechanism && saslMechanism !== 'none'
+    const showSaslUserPass =
+        saslMechanism && saslMechanism !== 'none' && saslMechanism !== 'oauthbearer'
+    const showOAuthToken = saslMechanism === 'oauthbearer'
 
     const [testing, setTesting] = useState(false)
     const [testResult, setTestResult] = useState<{
@@ -36,7 +38,8 @@ export default function ClusterForm({
         { label: t('common.none'), value: 'none' },
         { label: 'PLAIN', value: 'plain' },
         { label: 'SCRAM-SHA-256', value: 'scram-sha-256' },
-        { label: 'SCRAM-SHA-512', value: 'scram-sha-512' }
+        { label: 'SCRAM-SHA-512', value: 'scram-sha-512' },
+        { label: 'OAUTHBEARER', value: 'oauthbearer' }
     ]
 
     const handleTestConnection = async () => {
@@ -60,7 +63,13 @@ export default function ClusterForm({
                 useSSL: Boolean(allValues.useSSL),
                 saslMechanism: allValues.saslMechanism || 'none',
                 saslUsername: allValues.saslUsername,
-                saslPassword: allValues.saslPassword
+                saslPassword: allValues.saslPassword,
+                saslToken: allValues.saslToken,
+                sslRejectUnauthorized: allValues.sslRejectUnauthorized !== false,
+                sslCa: allValues.sslCa,
+                sslCert: allValues.sslCert,
+                sslKey: allValues.sslKey,
+                sslPassphrase: allValues.sslPassphrase
             })) as KafkaActionResultTestConnection
 
             if (res.sucess) {
@@ -151,7 +160,7 @@ export default function ClusterForm({
                 </Col>
             </Row>
 
-            {showSaslCreds && (
+            {showSaslUserPass && (
                 <Row gutter={16} className="ks-page-enter">
                     <Col xs={24} md={12}>
                         <Form.Item
@@ -174,6 +183,134 @@ export default function ClusterForm({
                         </Form.Item>
                     </Col>
                 </Row>
+            )}
+
+            {showOAuthToken && (
+                <div className="ks-page-enter">
+                    <Form.Item
+                        name="saslToken"
+                        label={t('form.oauthToken')}
+                        tooltip={t('form.oauthTokenTooltip')}
+                        rules={[{ required: type === 'add', message: t('form.oauthTokenRequired') }]}
+                    >
+                        <Input.Password
+                            className="ks-mono"
+                            placeholder={
+                                type === 'update'
+                                    ? t('form.tokenKeepSecret')
+                                    : t('form.oauthTokenPlaceholder')
+                            }
+                        />
+                    </Form.Item>
+                </div>
+            )}
+
+            {useSSL && (
+                <div
+                    className="ks-page-enter"
+                    style={{
+                        marginBottom: 16,
+                        padding: '12px 14px 4px',
+                        borderRadius: 10,
+                        background: 'var(--ks-surface-subtle)',
+                        border: '1px solid var(--ks-border-subtle)'
+                    }}
+                >
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            marginBottom: 10
+                        }}
+                    >
+                        <Space size={6}>
+                            <SafetyCertificateOutlined style={{ color: '#10b981' }} />
+                            <Typography.Text strong style={{ fontSize: 12 }}>
+                                {t('form.sslConfigTitle')}
+                            </Typography.Text>
+                        </Space>
+                        <Space size={8}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                {t('form.sslRejectUnauthorized')}
+                            </Typography.Text>
+                            <Form.Item
+                                name="sslRejectUnauthorized"
+                                valuePropName="checked"
+                                initialValue={true}
+                                noStyle
+                            >
+                                <Switch size="small" />
+                            </Form.Item>
+                        </Space>
+                    </div>
+
+                    <Form.Item
+                        name="sslCa"
+                        label={t('form.sslCa')}
+                        tooltip={t('form.sslPemTooltip')}
+                        style={{ marginBottom: 10 }}
+                    >
+                        <Input.TextArea
+                            className="ks-mono"
+                            rows={2}
+                            placeholder="-----BEGIN CERTIFICATE-----"
+                            style={{ fontSize: 11 }}
+                        />
+                    </Form.Item>
+
+                    <Row gutter={12}>
+                        <Col xs={24} md={12}>
+                            <Form.Item
+                                name="sslCert"
+                                label={t('form.sslCert')}
+                                tooltip={t('form.sslMtlsTooltip')}
+                                style={{ marginBottom: 10 }}
+                            >
+                                <Input.TextArea
+                                    className="ks-mono"
+                                    rows={2}
+                                    placeholder="-----BEGIN CERTIFICATE-----"
+                                    style={{ fontSize: 11 }}
+                                />
+                            </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                            <Form.Item
+                                name="sslKey"
+                                label={t('form.sslKey')}
+                                tooltip={t('form.sslMtlsTooltip')}
+                                style={{ marginBottom: 10 }}
+                            >
+                                <Input.TextArea
+                                    className="ks-mono"
+                                    rows={2}
+                                    placeholder={
+                                        type === 'update'
+                                            ? t('form.sslKeyKeepSecret')
+                                            : '-----BEGIN PRIVATE KEY-----'
+                                    }
+                                    style={{ fontSize: 11 }}
+                                />
+                            </Form.Item>
+                        </Col>
+                    </Row>
+
+                    <Form.Item
+                        name="sslPassphrase"
+                        label={t('form.sslPassphrase')}
+                        style={{ marginBottom: 10 }}
+                    >
+                        <Input.Password
+                            size="small"
+                            placeholder={
+                                type === 'update'
+                                    ? t('form.passphraseKeepSecret')
+                                    : t('form.sslPassphrasePlaceholder')
+                            }
+                        />
+                    </Form.Item>
+                </div>
             )}
 
             {testResult && (

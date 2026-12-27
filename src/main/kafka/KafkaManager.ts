@@ -1,5 +1,6 @@
 import KafkaClusterService from '@main/db/service/KafkaClusterService'
 import SASLConfService from '@main/db/service/SASLService'
+import SSLConfService from '@main/db/service/SSLConfService'
 import {
     IBrokerInfo,
     IConfigEntry,
@@ -34,7 +35,8 @@ import {
     KafkaActionResultTestConnection
 } from '@shared/types'
 import { BrowserWindow } from 'electron'
-import { ConfigResourceTypes, Consumer, Kafka, KafkaConfig, Producer, SASLOptions } from 'kafkajs'
+import type tls from 'tls'
+import { Admin, ConfigResourceTypes, Consumer, Kafka, KafkaConfig, Producer, SASLOptions } from 'kafkajs'
 
 interface ActiveFetchTask {
     canceled: boolean
@@ -45,13 +47,41 @@ interface ActiveFetchTask {
 
 export default class KafkaManager {
     private readonly kafkaClients = new Map<number, Kafka>()
+    private readonly kafkaAdmins = new Map<number, Admin>()
+    private readonly adminConnecting = new Map<number, Promise<Admin | null>>()
     private readonly kafkaProducers = new Map<number, Producer>()
     private readonly liveConsumers = new Map<string, Consumer>()
     private readonly activeFetches = new Map<string, ActiveFetchTask>()
     private readonly kafkaClusterService = KafkaClusterService.instance()
     private readonly saslConfService = SASLConfService.instance()
+    private readonly sslConfService = SSLConfService.instance()
     private readonly FETCH_TIME_OUT_SECONDS = 50
     private readonly CONTENT_MATCH_TIMEOUT_SECONDS = 10 * 60 // 10 minutes
+
+    private buildSslConfig(
+        useSSL: boolean,
+        sslConf?: {
+            rejectUnauthorized?: boolean
+            ca?: string
+            cert?: string
+            key?: string
+            passphrase?: string
+        } | null
+    ): boolean | tls.ConnectionOptions {
+        if (!useSSL) return false
+        if (!sslConf) return true
+        const opts: tls.ConnectionOptions = {
+            rejectUnauthorized: sslConf.rejectUnauthorized !== false
+        }
+        const ca = sslConf.ca?.trim()
+        const cert = sslConf.cert?.trim()
+        const key = sslConf.key?.trim()
+        if (ca) opts.ca = [ca]
+        if (cert) opts.cert = cert
+        if (key) opts.key = key
+        if (sslConf.passphrase) opts.passphrase = sslConf.passphrase
+        return opts
+    }
 
     async getKafkaClient(clusterId: number): Promise<Kafka | null> {
         if (this.kafkaClients.get(clusterId)) {
@@ -63,12 +93,15 @@ export default class KafkaManager {
             return null
         }
         console.log('cluster: ', cluster)
-        const saslConf = await this.saslConfService.findFirstBy({ clusterId })
+        const [saslConf, sslConf] = await Promise.all([
+            this.saslConfService.findFirstBy({ clusterId }),
+            cluster.useSSL ? this.sslConfService.findFirstBy({ clusterId }) : Promise.resolve(null)
+        ])
         console.log('saslConf: ', saslConf)
         const kafkaConfig: KafkaConfig = {
             clientId: cluster.clientId || 'kafka-shake_' + new Date().getTime(),
             brokers: cluster.brokers,
-            ssl: cluster.useSSL
+            ssl: this.buildSslConfig(Boolean(cluster.useSSL), sslConf)
         }
         if (cluster.saslMechanism != 'none') {
             if (cluster.saslMechanism == 'oauthbearer') {
@@ -95,6 +128,7 @@ export default class KafkaManager {
 
     clearKafkaClient(clusterId: number): KafkaActionResultClearClient {
         console.log('Clear client for clust: ', clusterId)
+        this.resetAdmin(clusterId)
         const producer = this.kafkaProducers.get(clusterId)
         if (producer) {
             producer.disconnect().catch(() => {})
@@ -128,7 +162,112 @@ export default class KafkaManager {
             tasks.push(producer.disconnect().catch(() => {}))
         }
         this.kafkaProducers.clear()
+        for (const admin of this.kafkaAdmins.values()) {
+            tasks.push(admin.disconnect().catch(() => {}))
+        }
+        this.kafkaAdmins.clear()
+        this.adminConnecting.clear()
         await Promise.allSettled(tasks)
+    }
+
+    private resetAdmin(clusterId: number): void {
+        this.adminConnecting.delete(clusterId)
+        const admin = this.kafkaAdmins.get(clusterId)
+        if (admin) {
+            this.kafkaAdmins.delete(clusterId)
+            admin.disconnect().catch(() => {})
+        }
+    }
+
+    private isConnectionError(err: unknown): boolean {
+        if (!err || typeof err !== 'object') return false
+        const e = err as { name?: string; message?: string; code?: string }
+        const name = (e.name || '').toLowerCase()
+        const msg = (e.message || '').toLowerCase()
+        const code = (e.code || '').toLowerCase()
+        if (
+            name.includes('connectionerror') ||
+            name.includes('connectionclosed') ||
+            name.includes('brokernotfound') ||
+            name.includes('requesttimeout') ||
+            name.includes('retriesexceeded')
+        ) {
+            return true
+        }
+        const keywords = [
+            'econnreset',
+            'econnrefused',
+            'etimedout',
+            'epipe',
+            'ehostunreach',
+            'connection error',
+            'connection closed',
+            'not connected',
+            'disconnected',
+            'broker not found',
+            'request timed out',
+            'socket hang up',
+            'closed'
+        ]
+        return keywords.some((k) => msg.includes(k) || code.includes(k))
+    }
+
+    private async getAdmin(clusterId: number): Promise<Admin | null> {
+        const cached = this.kafkaAdmins.get(clusterId)
+        if (cached) return cached
+
+        const inflight = this.adminConnecting.get(clusterId)
+        if (inflight) return inflight
+
+        const connectPromise = (async (): Promise<Admin | null> => {
+            const kafka = await this.getKafkaClient(clusterId)
+            if (!kafka) return null
+            const admin = kafka.admin()
+            try {
+                await admin.connect()
+                this.kafkaAdmins.set(clusterId, admin)
+                return admin
+            } catch (err) {
+                await admin.disconnect().catch(() => {})
+                throw err
+            } finally {
+                this.adminConnecting.delete(clusterId)
+            }
+        })()
+
+        this.adminConnecting.set(clusterId, connectPromise)
+        return connectPromise
+    }
+
+    private async withAdmin<T>(clusterId: number, fn: (admin: Admin) => Promise<T>): Promise<T> {
+        const admin = await this.getAdmin(clusterId)
+        if (!admin) {
+            throw new Error('Kafka cluster was not found')
+        }
+        try {
+            return await fn(admin)
+        } catch (err) {
+            if (!this.isConnectionError(err)) {
+                throw err
+            }
+            console.warn(
+                `Admin connection error for cluster ${clusterId}, recreating and retrying...`,
+                (err as Error).message
+            )
+            this.resetAdmin(clusterId)
+            const freshAdmin = await this.getAdmin(clusterId)
+            if (!freshAdmin) {
+                throw new Error('Kafka cluster was not found')
+            }
+            try {
+                return await fn(freshAdmin)
+            } catch (retryErr) {
+                if (this.isConnectionError(retryErr)) {
+                    this.resetAdmin(clusterId)
+                }
+                throw retryErr
+            }
+        }
     }
 
     private async getProducer(clusterId: number): Promise<Producer | null> {
@@ -317,10 +456,8 @@ export default class KafkaManager {
             console.error(`No kafka cluster with id ${clusterId}`)
             return result
         }
-        const admin = kafka.admin()
         try {
-            await admin.connect()
-            const topics = await admin.listTopics()
+            const topics = await this.withAdmin(clusterId, (admin) => admin.listTopics())
             result.topics = topics.filter((t) => !t.startsWith('__consumer_offsets'))
             console.log('topic list: ', topics)
             return result
@@ -328,8 +465,6 @@ export default class KafkaManager {
             result.sucess = false
             result.errMsg = `Fetch topics errored: ${(e as Error).message}`
             return result
-        } finally {
-            await admin.disconnect().catch(() => {})
         }
     }
 
@@ -359,10 +494,9 @@ export default class KafkaManager {
         }
 
         const warnings: string[] = []
-        const admin = kafka.admin()
 
         try {
-            await admin.connect()
+            await this.withAdmin(clusterId, async (admin) => {
             const connectionTimeMs = Date.now() - startTime
 
             // 1. Describe cluster (clusterId, controller, brokers)
@@ -591,13 +725,12 @@ export default class KafkaManager {
             }
 
             result.info = info
+            })
             return result
         } catch (e: unknown) {
             result.sucess = false
             result.errMsg = `Fetch cluster info errored: ${(e as Error).message}`
             return result
-        } finally {
-            await admin.disconnect().catch(() => {})
         }
     }
 
@@ -654,20 +787,25 @@ export default class KafkaManager {
             }
         }
 
-        const admin = kafka.admin()
-        await admin.connect()
         let topicOffsets: { partition: number; low: string; high: string }[] = []
         const timeOffsetsMap = new Map<number, number>()
         try {
-            topicOffsets = await admin.fetchTopicOffsets(topic)
-            if (queryMode === 'timestamp' && typeof targetTimestamp === 'number') {
-                const timeOffsets = await admin.fetchTopicOffsetsByTimestamp(topic, targetTimestamp)
-                timeOffsets.forEach((item) => {
-                    timeOffsetsMap.set(item.partition, parseInt(item.offset, 10))
-                })
-            }
-        } finally {
-            await admin.disconnect()
+            await this.withAdmin(clusterId, async (admin) => {
+                topicOffsets = await admin.fetchTopicOffsets(topic)
+                if (queryMode === 'timestamp' && typeof targetTimestamp === 'number') {
+                    const timeOffsets = await admin.fetchTopicOffsetsByTimestamp(
+                        topic,
+                        targetTimestamp
+                    )
+                    timeOffsets.forEach((item) => {
+                        timeOffsetsMap.set(item.partition, parseInt(item.offset, 10))
+                    })
+                }
+            })
+        } catch (e: unknown) {
+            result.sucess = false
+            result.errMsg = `Fetch topic offsets errored: ${(e as Error).message}`
+            return result
         }
 
         if (topicOffsets.length === 0) {
@@ -722,13 +860,26 @@ export default class KafkaManager {
         }, timeoutSeconds * 1000)
 
         try {
-            const fetchPromises = topicOffsets.map(async (partitionInfo) => {
+            interface PartitionFetchState {
+                partition: number
+                startOffset: number
+                maxOffset: number
+                messages: IKafkaMessage[]
+                matchedCount: number
+                done: boolean
+            }
+
+            const partitionStates = new Map<number, PartitionFetchState>()
+            const skippedPartitions: number[] = []
+
+            for (const partitionInfo of topicOffsets) {
                 const partition = partitionInfo.partition
                 const low = parseInt(partitionInfo.low, 10)
                 const high = parseInt(partitionInfo.high, 10)
 
                 if (low >= high) {
-                    return []
+                    skippedPartitions.push(partition)
+                    continue
                 }
 
                 let startOffset: number
@@ -737,7 +888,8 @@ export default class KafkaManager {
                 if (queryMode === 'timestamp') {
                     const tsOffset = timeOffsetsMap.get(partition)
                     if (tsOffset === undefined || tsOffset < 0) {
-                        return []
+                        skippedPartitions.push(partition)
+                        continue
                     }
                     if (direction === 'oldest') {
                         startOffset = Math.max(low, Math.min(tsOffset, high))
@@ -761,31 +913,38 @@ export default class KafkaManager {
                 }
 
                 if (startOffset > maxOffset || startOffset >= high) {
-                    return []
-                }
-                if (task.canceled) {
-                    return []
+                    skippedPartitions.push(partition)
+                    continue
                 }
 
-                const groupId = `kafka-shake-fetch-${topic}-${partition}-${Date.now()}-${Math.random()}`
+                partitionStates.set(partition, {
+                    partition,
+                    startOffset,
+                    maxOffset,
+                    messages: [],
+                    matchedCount: 0,
+                    done: false
+                })
+            }
+
+            const allMessages: IKafkaMessage[] = []
+
+            if (partitionStates.size > 0 && !task.canceled) {
+                const groupId = `kafka-shake-fetch-${topic}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
                 const consumer = kafka.consumer({ groupId, sessionTimeout: 30 * 1000 })
                 task.consumers.add(consumer)
-                await consumer.connect()
-                await consumer.subscribe({ topic, fromBeginning: false })
 
-                const messages: IKafkaMessage[] = []
-                let matchedCount = 0
+                let remainingPartitions = partitionStates.size
                 let finished = false
-                let resolvePromise!: (value: IKafkaMessage[]) => void
-                const promise = new Promise<IKafkaMessage[]>((resolve) => {
+                let resolvePromise!: () => void
+                const donePromise = new Promise<void>((resolve) => {
                     resolvePromise = resolve
                 })
 
-                const finish = () => {
+                const finishAll = () => {
                     if (finished) return
                     finished = true
-                    partitionResolvers.delete(finish)
-                    consumer.pause([{ topic, partitions: [partition] }])
+                    partitionResolvers.delete(finishAll)
                     setImmediate(async () => {
                         try {
                             await consumer.stop()
@@ -798,60 +957,98 @@ export default class KafkaManager {
                             // ignore
                         }
                         task.consumers.delete(consumer)
-                        resolvePromise(messages)
+                        resolvePromise()
                     })
                 }
-                partitionResolvers.add(finish)
+                partitionResolvers.add(finishAll)
 
-                await consumer.run({
-                    eachMessage: async ({ message }) => {
-                        if (finished || task.canceled) {
-                            finish()
-                            return
-                        }
-                        const msgOffset = parseInt(message.offset, 10)
-                        const parsedMsg: IKafkaMessage = {
-                            partition,
-                            offset: msgOffset,
-                            key: message.key?.toString() || '',
-                            value: message.value?.toString() || '',
-                            timestamp: parseInt(message.timestamp, 10)
-                        }
+                try {
+                    await consumer.connect()
+                    await consumer.subscribe({ topic, fromBeginning: false })
 
-                        if (queryMode === 'content') {
-                            if (matcher && matcher(parsedMsg)) {
-                                messages.push(parsedMsg)
-                                matchedCount++
+                    await consumer.run({
+                        eachMessage: async ({ partition, message }) => {
+                            if (finished || task.canceled) {
+                                finishAll()
+                                return
                             }
-                            if (matchedCount >= count || msgOffset >= maxOffset) {
-                                finish()
+                            const state = partitionStates.get(partition)
+                            if (!state || state.done) {
+                                return
                             }
-                        } else {
-                            messages.push(parsedMsg)
-                            matchedCount++
-                            if (msgOffset >= maxOffset || matchedCount >= count) {
-                                finish()
+
+                            const msgOffset = parseInt(message.offset, 10)
+                            if (msgOffset < state.startOffset) {
+                                return
                             }
+
+                            const parsedMsg: IKafkaMessage = {
+                                partition,
+                                offset: msgOffset,
+                                key: message.key?.toString() || '',
+                                value: message.value?.toString() || '',
+                                timestamp: parseInt(message.timestamp, 10)
+                            }
+
+                            let partitionCompleted = false
+                            if (queryMode === 'content') {
+                                if (matcher && matcher(parsedMsg)) {
+                                    state.messages.push(parsedMsg)
+                                    state.matchedCount++
+                                }
+                                if (state.matchedCount >= count || msgOffset >= state.maxOffset) {
+                                    partitionCompleted = true
+                                }
+                            } else {
+                                state.messages.push(parsedMsg)
+                                state.matchedCount++
+                                if (msgOffset >= state.maxOffset || state.matchedCount >= count) {
+                                    partitionCompleted = true
+                                }
+                            }
+
+                            if (partitionCompleted) {
+                                state.done = true
+                                remainingPartitions--
+                                try {
+                                    consumer.pause([{ topic, partitions: [partition] }])
+                                } catch {
+                                    // ignore
+                                }
+                                if (remainingPartitions <= 0) {
+                                    finishAll()
+                                }
+                            }
+                        }
+                    })
+
+                    if (skippedPartitions.length > 0) {
+                        try {
+                            consumer.pause([{ topic, partitions: skippedPartitions }])
+                        } catch {
+                            // ignore
                         }
                     }
-                })
 
-                consumer.seek({ topic, partition, offset: startOffset.toString() })
-                return promise
-            })
+                    for (const state of partitionStates.values()) {
+                        consumer.seek({
+                            topic,
+                            partition: state.partition,
+                            offset: state.startOffset.toString()
+                        })
+                    }
 
-            const results = await Promise.allSettled(fetchPromises)
-            const allMessages: IKafkaMessage[] = []
-            results.forEach((res, index) => {
-                if (res.status === 'fulfilled') {
-                    allMessages.push(...res.value)
-                } else {
-                    console.error(
-                        `Failed to fetch from partition ${topicOffsets[index].partition}:`,
-                        res.reason
-                    )
+                    await donePromise
+                } catch (err) {
+                    finishAll()
+                    await donePromise
+                    throw err
                 }
-            })
+
+                for (const state of partitionStates.values()) {
+                    allMessages.push(...state.messages)
+                }
+            }
 
             allMessages.sort((a, b) => b.timestamp - a.timestamp)
             result.messages = allMessages
@@ -882,24 +1079,54 @@ export default class KafkaManager {
         const startTime = Date.now()
         try {
             let password = payload.saslPassword || ''
-            if (
-                payload.saslMechanism !== 'none' &&
-                !password &&
-                typeof payload.clusterId === 'number' &&
-                !Number.isNaN(payload.clusterId)
-            ) {
-                const existingSasl = await this.saslConfService.findFirstBy({
+            let token = payload.saslToken || ''
+            const hasClusterId =
+                typeof payload.clusterId === 'number' && !Number.isNaN(payload.clusterId)
+
+            if (payload.saslMechanism !== 'none' && hasClusterId) {
+                if (
+                    (payload.saslMechanism === 'oauthbearer' && !token) ||
+                    (payload.saslMechanism !== 'oauthbearer' && !password)
+                ) {
+                    const existingSasl = await this.saslConfService.findFirstBy({
+                        clusterId: payload.clusterId
+                    })
+                    if (payload.saslMechanism === 'oauthbearer' && !token && existingSasl?.token) {
+                        token = existingSasl.token
+                    } else if (
+                        payload.saslMechanism !== 'oauthbearer' &&
+                        !password &&
+                        existingSasl?.password
+                    ) {
+                        password = existingSasl.password
+                    }
+                }
+            }
+
+            let sslKey = payload.sslKey || ''
+            let sslPassphrase = payload.sslPassphrase || ''
+            if (payload.useSSL && hasClusterId && (!sslKey || !sslPassphrase)) {
+                const existingSsl = await this.sslConfService.findFirstBy({
                     clusterId: payload.clusterId
                 })
-                if (existingSasl?.password) {
-                    password = existingSasl.password
+                if (existingSsl) {
+                    if (!sslKey && existingSsl.key) sslKey = existingSsl.key
+                    if (!sslPassphrase && existingSsl.passphrase) {
+                        sslPassphrase = existingSsl.passphrase
+                    }
                 }
             }
 
             const kafkaConfig: KafkaConfig = {
                 clientId: payload.clientId || 'kafka-shake-test_' + Date.now(),
                 brokers: payload.brokers,
-                ssl: payload.useSSL ? true : false,
+                ssl: this.buildSslConfig(Boolean(payload.useSSL), {
+                    rejectUnauthorized: payload.sslRejectUnauthorized,
+                    ca: payload.sslCa,
+                    cert: payload.sslCert,
+                    key: sslKey,
+                    passphrase: sslPassphrase
+                }),
                 connectionTimeout: 8000,
                 requestTimeout: 8000
             }
@@ -908,7 +1135,7 @@ export default class KafkaManager {
                 if (payload.saslMechanism === 'oauthbearer') {
                     kafkaConfig.sasl = {
                         mechanism: 'oauthbearer',
-                        oauthBearerProvider: async () => ({ value: password })
+                        oauthBearerProvider: async () => ({ value: token })
                     }
                 } else {
                     kafkaConfig.sasl = {
@@ -964,22 +1191,22 @@ export default class KafkaManager {
             result.errMsg = 'Kafka cluster was not found'
             return result
         }
-        const admin = kafka.admin()
         try {
-            await admin.connect()
-            const created = await admin.createTopics({
-                waitForLeaders: true,
-                topics: [
-                    {
-                        topic,
-                        numPartitions,
-                        replicationFactor,
-                        configEntries: (configEntries || []).filter(
-                            (e) => e.name.trim() && e.value.trim()
-                        )
-                    }
-                ]
-            })
+            const created = await this.withAdmin(clusterId, (admin) =>
+                admin.createTopics({
+                    waitForLeaders: true,
+                    topics: [
+                        {
+                            topic,
+                            numPartitions,
+                            replicationFactor,
+                            configEntries: (configEntries || []).filter(
+                                (e) => e.name.trim() && e.value.trim()
+                            )
+                        }
+                    ]
+                })
+            )
             if (!created) {
                 result.sucess = false
                 result.errMsg = `Topic "${topic}" already exists or could not be created`
@@ -989,8 +1216,6 @@ export default class KafkaManager {
             result.sucess = false
             result.errMsg = `Create topic failed: ${(e as Error).message}`
             return result
-        } finally {
-            await admin.disconnect().catch(() => {})
         }
     }
 
@@ -1010,17 +1235,13 @@ export default class KafkaManager {
             result.errMsg = 'Kafka cluster was not found'
             return result
         }
-        const admin = kafka.admin()
         try {
-            await admin.connect()
-            await admin.deleteTopics({ topics: [topic] })
+            await this.withAdmin(clusterId, (admin) => admin.deleteTopics({ topics: [topic] }))
             return result
         } catch (e: unknown) {
             result.sucess = false
             result.errMsg = `Delete topic failed: ${(e as Error).message}`
             return result
-        } finally {
-            await admin.disconnect().catch(() => {})
         }
     }
 
@@ -1041,19 +1262,17 @@ export default class KafkaManager {
             result.errMsg = 'Kafka cluster was not found'
             return result
         }
-        const admin = kafka.admin()
         try {
-            await admin.connect()
-            await admin.createPartitions({
-                topicPartitions: [{ topic, count }]
-            })
+            await this.withAdmin(clusterId, (admin) =>
+                admin.createPartitions({
+                    topicPartitions: [{ topic, count }]
+                })
+            )
             return result
         } catch (e: unknown) {
             result.sucess = false
             result.errMsg = `Create partitions failed: ${(e as Error).message}`
             return result
-        } finally {
-            await admin.disconnect().catch(() => {})
         }
     }
 

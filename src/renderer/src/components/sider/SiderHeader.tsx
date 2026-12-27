@@ -31,6 +31,8 @@ import IKafkaClusterService from '@shared/service/IKafkaClusterService'
 import { ServiceName } from '@shared/service/Constants'
 import AbsSASALConf from '@shared/entity/AbsSASALConf'
 import ISASLConfService from '@shared/service/ISASLConfService'
+import SSLConf from '@shared/entity/SSLConf'
+import ISSLConfService from '@shared/service/ISSLConfService'
 import { useI18n } from '@renderer/i18n/useI18n'
 import SettingsModal from '../settings/SettingsModal'
 
@@ -61,6 +63,7 @@ export default function SiderHeader({ checkedClusterKeys }: SiderHeaderProps): R
         ServiceName.KAFKA_CLUSTER_SERVICE
     )
     const saslConfService = ServiceProxy.get<ISASLConfService>(ServiceName.SASL_CONF_SERVICE)
+    const sslConfService = ServiceProxy.get<ISSLConfService>(ServiceName.SSL_CONF_SERVICE)
 
     const [addClusterForm] = Form.useForm<ClusterFormValues>()
     const [addClusterModeOpen, setAddClusterModeOpen] = useState(false)
@@ -81,9 +84,20 @@ export default function SiderHeader({ checkedClusterKeys }: SiderHeaderProps): R
             if (cluster.saslMechanism !== 'none') {
                 const saslConf = AbsSASALConf.createDefault()
                 saslConf.clusterId = clusterAdded.id!
-                saslConf.username = formValue.saslUsername!
-                saslConf.password = formValue.saslPassword!
+                saslConf.username = formValue.saslUsername || ''
+                saslConf.password = formValue.saslPassword || ''
+                saslConf.token = formValue.saslToken || ''
                 await saslConfService.saveOne(saslConf)
+            }
+            if (cluster.useSSL) {
+                const sslConf = SSLConf.createDefault()
+                sslConf.clusterId = clusterAdded.id!
+                sslConf.rejectUnauthorized = formValue.sslRejectUnauthorized !== false
+                sslConf.ca = formValue.sslCa || ''
+                sslConf.cert = formValue.sslCert || ''
+                sslConf.key = formValue.sslKey || ''
+                sslConf.passphrase = formValue.sslPassphrase || ''
+                await sslConfService.saveOne(sslConf)
             }
             message.success(t('sider.addClusterSuccess'))
             dispatch(actions.kafkaCluster.addCluster(clusterAdded))

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     Button,
     Card,
+    Checkbox,
     Divider,
     Input,
     InputNumber,
@@ -64,6 +65,8 @@ export default function PublishPanel({
     const [partition, setPartition] = useState<number | null>(null)
     const [format, setFormat] = useState<PayloadFormat>('json')
     const [payloadValue, setPayloadValue] = useState('{\n    "message": "hello kafka"\n}')
+    const [roundRobin, setRoundRobin] = useState(false)
+    const [roundRobinIndex, setRoundRobinIndex] = useState(0)
     const [sending, setSending] = useState(false)
 
     // Scheduled publish state
@@ -77,6 +80,7 @@ export default function PublishPanel({
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const runningRef = useRef(false)
+    const roundRobinIndexRef = useRef(0)
 
     // Keep latest send inputs in refs for scheduled timer callbacks
     const latestRef = useRef({
@@ -86,6 +90,7 @@ export default function PublishPanel({
         partition,
         format,
         payloadValue,
+        roundRobin,
         scheduleMode,
         intervalSeconds,
         cronExpr
@@ -98,6 +103,7 @@ export default function PublishPanel({
             partition,
             format,
             payloadValue,
+            roundRobin,
             scheduleMode,
             intervalSeconds,
             cronExpr
@@ -109,10 +115,27 @@ export default function PublishPanel({
         partition,
         format,
         payloadValue,
+        roundRobin,
         scheduleMode,
         intervalSeconds,
         cronExpr
     ])
+
+    const roundRobinMeta = useMemo(() => {
+        if (format !== 'json' || !roundRobin) return null
+        try {
+            const parsed = JSON.parse(payloadValue)
+            if (!Array.isArray(parsed)) {
+                return { valid: false, total: 0, reason: 'notArray' as const }
+            }
+            if (parsed.length === 0) {
+                return { valid: false, total: 0, reason: 'empty' as const }
+            }
+            return { valid: true, total: parsed.length }
+        } catch {
+            return { valid: false, total: 0, reason: 'invalidJson' as const }
+        }
+    }, [format, roundRobin, payloadValue])
 
     const cronValid = useMemo(() => validateCronExpression(cronExpr), [cronExpr])
     const nextCronRun = useMemo(() => {
@@ -133,8 +156,10 @@ export default function PublishPanel({
         setScheduleRunning(false)
     }, [clearTimer])
 
-    // Stop schedule when topic/cluster changes or panel unmounts
+    // Stop schedule and reset round-robin index when topic/cluster changes or panel unmounts
     useEffect(() => {
+        roundRobinIndexRef.current = 0
+        setRoundRobinIndex(0)
         return () => {
             stopSchedule()
         }
@@ -151,14 +176,37 @@ export default function PublishPanel({
                 if (!silent) message.warning(t('publish.emptyValue'))
                 return false
             }
+            let valueToSend = cur.payloadValue
+            let rrIdx = -1
+            let rrTotal = 0
+
             if (cur.format === 'json') {
+                let parsed: unknown
                 try {
-                    JSON.parse(cur.payloadValue)
+                    parsed = JSON.parse(cur.payloadValue)
                 } catch (e) {
                     if (!silent) {
                         message.error(t('publish.invalidJson', { msg: (e as Error).message }))
                     }
                     return false
+                }
+
+                if (cur.roundRobin) {
+                    if (!Array.isArray(parsed)) {
+                        if (!silent) {
+                            message.error(t('publish.roundRobinMustBeArray'))
+                        }
+                        return false
+                    }
+                    if (parsed.length === 0) {
+                        if (!silent) {
+                            message.warning(t('publish.roundRobinEmptyArray'))
+                        }
+                        return false
+                    }
+                    rrTotal = parsed.length
+                    rrIdx = roundRobinIndexRef.current % rrTotal
+                    valueToSend = JSON.stringify(parsed[rrIdx])
                 }
             }
 
@@ -169,7 +217,7 @@ export default function PublishPanel({
                     clusterId: cur.clusterId,
                     topic: cur.topicName,
                     key: cur.msgKey || undefined,
-                    value: cur.payloadValue,
+                    value: valueToSend,
                     partition: typeof cur.partition === 'number' ? cur.partition : undefined
                 })) as KafkaActionResultPublishMessage
 
@@ -181,15 +229,32 @@ export default function PublishPanel({
                     return false
                 }
 
+                if (cur.format === 'json' && cur.roundRobin && rrTotal > 0) {
+                    const nextIdx = (rrIdx + 1) % rrTotal
+                    roundRobinIndexRef.current = nextIdx
+                    setRoundRobinIndex(nextIdx)
+                }
+
                 setSentCount((c) => c + 1)
                 setLastSentAt(Date.now())
                 if (!silent) {
-                    message.success(
-                        t('publish.sendSuccess', {
-                            partition: res.partition ?? '-',
-                            offset: res.baseOffset ?? '-'
-                        })
-                    )
+                    if (cur.format === 'json' && cur.roundRobin && rrTotal > 0) {
+                        message.success(
+                            t('publish.roundRobinSendSuccess', {
+                                current: rrIdx + 1,
+                                total: rrTotal,
+                                partition: res.partition ?? '-',
+                                offset: res.baseOffset ?? '-'
+                            })
+                        )
+                    } else {
+                        message.success(
+                            t('publish.sendSuccess', {
+                                partition: res.partition ?? '-',
+                                offset: res.baseOffset ?? '-'
+                            })
+                        )
+                    }
                 }
                 return true
             } catch (e) {
@@ -231,11 +296,22 @@ export default function PublishPanel({
 
     const startSchedule = () => {
         if (format === 'json') {
+            let parsed: unknown
             try {
-                JSON.parse(payloadValue)
+                parsed = JSON.parse(payloadValue)
             } catch (e) {
                 message.error(t('publish.invalidJson', { msg: (e as Error).message }))
                 return
+            }
+            if (roundRobin) {
+                if (!Array.isArray(parsed)) {
+                    message.error(t('publish.roundRobinMustBeArray'))
+                    return
+                }
+                if (parsed.length === 0) {
+                    message.warning(t('publish.roundRobinEmptyArray'))
+                    return
+                }
             }
         }
         if (!payloadValue) {
@@ -383,14 +459,29 @@ export default function PublishPanel({
                     ]}
                 />
                 {format === 'json' && (
-                    <Tooltip title={t('publish.beautifyJson')}>
-                        <Button
-                            size="small"
-                            type="text"
-                            icon={<FormatPainterOutlined />}
-                            onClick={beautifyJson}
-                        />
-                    </Tooltip>
+                    <>
+                        <Tooltip title={t('publish.beautifyJson')}>
+                            <Button
+                                size="small"
+                                type="text"
+                                icon={<FormatPainterOutlined />}
+                                onClick={beautifyJson}
+                            />
+                        </Tooltip>
+                        <Tooltip title={t('publish.roundRobinTip')}>
+                            <Checkbox
+                                checked={roundRobin}
+                                onChange={(e) => {
+                                    setRoundRobin(e.target.checked)
+                                    roundRobinIndexRef.current = 0
+                                    setRoundRobinIndex(0)
+                                }}
+                                style={{ fontSize: 12, userSelect: 'none' }}
+                            >
+                                {t('publish.roundRobin')}
+                            </Checkbox>
+                        </Tooltip>
+                    </>
                 )}
             </Space>
 
@@ -437,6 +528,27 @@ export default function PublishPanel({
                     <span className="ks-stats-pill">
                         {t('publish.sentCount', { count: sentCount })}
                     </span>
+                    {roundRobinMeta &&
+                        (roundRobinMeta.valid ? (
+                            <span
+                                className="ks-stats-pill"
+                                style={{
+                                    color: token.colorPrimary,
+                                    background: 'var(--ks-brand-soft)'
+                                }}
+                            >
+                                {t('publish.roundRobinNext', {
+                                    current: (roundRobinIndex % roundRobinMeta.total) + 1,
+                                    total: roundRobinMeta.total
+                                })}
+                            </span>
+                        ) : (
+                            <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                                {roundRobinMeta.reason === 'empty'
+                                    ? t('publish.roundRobinEmptyArray')
+                                    : t('publish.roundRobinMustBeArray')}
+                            </Tag>
+                        ))}
                     {errCount > 0 && (
                         <Tag color="error" style={{ marginInlineEnd: 0 }}>
                             {t('publish.errCount', { count: errCount })}

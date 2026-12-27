@@ -2,13 +2,18 @@ import { ConfigProvider, theme, App as AntApp } from 'antd'
 import enUS from 'antd/locale/en_US'
 import zhCN from 'antd/locale/zh_CN'
 import { RootState } from './redux/store'
-import { useSelector } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
+import { actions } from './redux/actions'
+import ServiceProxy from './util/ServiceProxy'
+import { ServiceName } from '@shared/service/Constants'
+import IAppSettingService from '@shared/service/IAppSettingService'
 import { RouterProvider } from 'react-router'
 import router from './router'
 import { useEffect, useMemo } from 'react'
 import { resolveAdaptiveBrand } from './util/colorUtil'
 
 export default function App(): React.JSX.Element {
+    const dispatch = useDispatch()
     const themeStyle = useSelector((state: RootState) => state.theme.themeStyle)
     const locale = useSelector((state: RootState) => state.locale.locale)
     const primaryColor = useSelector((state: RootState) => state.settings.primaryColor)
@@ -18,6 +23,22 @@ export default function App(): React.JSX.Element {
         () => resolveAdaptiveBrand(primaryColor, isDark),
         [primaryColor, isDark]
     )
+
+    useEffect(() => {
+        const settingService = ServiceProxy.get<IAppSettingService>(
+            ServiceName.APP_SETTING_SERVICE
+        )
+        settingService
+            .getSettings()
+            .then((dbSettings) => {
+                if (dbSettings) {
+                    dispatch(actions.settings.hydrateSettings(dbSettings))
+                }
+            })
+            .catch((err) => {
+                console.error('Failed to load settings from DB:', err)
+            })
+    }, [dispatch])
 
     useEffect(() => {
         const root = document.documentElement

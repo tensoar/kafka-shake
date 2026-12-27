@@ -8,6 +8,12 @@ export interface ClusterFormValues {
     saslMechanism: 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512' | 'oauthbearer'
     saslUsername?: string
     saslPassword?: string
+    saslToken?: string
+    sslRejectUnauthorized?: boolean
+    sslCa?: string
+    sslCert?: string
+    sslKey?: string
+    sslPassphrase?: string
 }
 
 export interface ClusterFormProps {
