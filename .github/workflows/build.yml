@@ -39,10 +39,6 @@ permissions:
 env:
   NODE_VERSION: '22'
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-  ELECTRON_MIRROR: 'https://github.com/electron/electron/releases/download/'
-  ELECTRON_BUILDER_BINARIES_MIRROR: 'https://github.com/electron-userland/electron-builder-binaries/releases/download/'
-  npm_config_electron_mirror: ''
-  npm_config_electron_builder_binaries_mirror: ''
 
 jobs:
   prepare:
@@ -147,14 +143,25 @@ jobs:
           npx electron-builder --linux dir --${{ matrix.arch }} -c.npmRebuild=false --publish never
           tar -czf "dist/kafka-shake-linux-${{ matrix.arch }}-unpacked.tar.gz" -C dist "${{ matrix.unpacked_dir }}"
 
-      - name: Upload Linux artifacts (${{ matrix.arch }})
+      - name: Upload Linux AppImage (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: kafka-shake-linux-${{ matrix.arch }}
-          path: |
-            dist/*.AppImage
-            dist/*.deb
-            dist/kafka-shake-linux-${{ matrix.arch }}-unpacked.tar.gz
+          name: kafka-shake-linux-${{ matrix.arch }}-AppImage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+      - name: Upload Linux deb (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-linux-${{ matrix.arch }}-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Upload Linux unpacked (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-linux-${{ matrix.arch }}-unpacked
+          path: dist/kafka-shake-linux-${{ matrix.arch }}-unpacked.tar.gz
           if-no-files-found: error
 
   build-macos:
@@ -222,13 +229,18 @@ jobs:
           npx electron-builder --mac dir --${{ matrix.arch }} -c.npmRebuild=false --publish never
           ditto -c -k --keepParent "dist/${{ matrix.unpacked_dir }}" "dist/kafka-shake-macos-${{ matrix.arch }}-unpacked.zip"
 
-      - name: Upload macOS artifacts (${{ matrix.arch }})
+      - name: Upload macOS dmg (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: kafka-shake-macos-${{ matrix.arch }}
-          path: |
-            dist/*.dmg
-            dist/kafka-shake-macos-${{ matrix.arch }}-unpacked.zip
+          name: kafka-shake-macos-${{ matrix.arch }}-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Upload macOS unpacked (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-macos-${{ matrix.arch }}-unpacked
+          path: dist/kafka-shake-macos-${{ matrix.arch }}-unpacked.zip
           if-no-files-found: error
 
   build-windows:
@@ -297,11 +309,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "dist/${{ matrix.unpacked_dir }}/*" -DestinationPath "dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip" -Force
 
-      - name: Upload Windows artifacts (${{ matrix.arch }})
+      - name: Upload Windows installer (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: kafka-shake-windows-${{ matrix.arch }}
-          path: |
-            dist/*.exe
-            dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip
+          name: kafka-shake-windows-${{ matrix.arch }}-setup
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - name: Upload Windows unpacked (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-windows-${{ matrix.arch }}-unpacked
+          path: dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip
           if-no-files-found: error
