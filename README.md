@@ -1,8 +1,8 @@
 # kafka-shake
 
-轻量级`Kafka`桌面客户端, 可在[release](https://github.com/tensoar/kafka-shake/releases)中下载编译好`Windows`客户端.
+轻量级`Kafka`桌面客户端, 可在[release](https://github.com/tensoar/kafka-shake/releases)中下载编译好的客户端.
 
-> 基于`Electron`，`Linux`与`Mac`可在对应平台手动编译。
+> `v1.0.3`开始`Github Actions`自动编译生成，除`win64`外均未测试。
 
 ## Project Setup
 

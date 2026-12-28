@@ -1,0 +1,188 @@
+name: Build (AMD64 & ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+      arch:
+        description: Target architecture
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - x64
+          - arm64
+  workflow_call:
+    inputs:
+      platform:
+        required: false
+        default: all
+        type: string
+      arch:
+        required: false
+        default: all
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  build-linux:
+    name: Linux (${{ matrix.arch }})
+    if: (inputs.platform == 'all' || inputs.platform == 'linux') && (inputs.arch == 'all' || inputs.arch == matrix.arch)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            unpacked_dir: linux-unpacked
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            unpacked_dir: linux-arm64-unpacked
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 libfuse2
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Rebuild better-sqlite3 for Electron (${{ matrix.arch }})
+        run: npx @electron/rebuild -f -w better-sqlite3 --arch=${{ matrix.arch }}
+
+      - name: Build app
+        run: npx electron-vite build
+
+      - name: Package Linux installers & unpacked (${{ matrix.arch }})
+        run: |
+          npx electron-builder --linux AppImage deb --${{ matrix.arch }} -c.npmRebuild=false -c.electronDownload.mirror= -c.appImage.artifactName='${name}-${version}-linux-${arch}.${ext}' -c.deb.artifactName='${name}-${version}-linux-${arch}.${ext}' --publish never
+          npx electron-builder --linux dir --${{ matrix.arch }} -c.npmRebuild=false -c.electronDownload.mirror= --publish never
+          tar -czf "dist/kafka-shake-linux-${{ matrix.arch }}-unpacked.tar.gz" -C dist "${{ matrix.unpacked_dir }}"
+
+      - name: Upload Linux artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-linux-${{ matrix.arch }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/kafka-shake-linux-${{ matrix.arch }}-unpacked.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    if: (inputs.platform == 'all' || inputs.platform == 'macos') && (inputs.arch == 'all' || inputs.arch == matrix.arch)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+            unpacked_dir: mac
+          - arch: arm64
+            runner: macos-latest
+            unpacked_dir: mac-arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Rebuild better-sqlite3 for Electron (${{ matrix.arch }})
+        run: npx @electron/rebuild -f -w better-sqlite3 --arch=${{ matrix.arch }}
+
+      - name: Build app
+        run: npx electron-vite build
+
+      - name: Package macOS installer & unpacked (${{ matrix.arch }})
+        run: |
+          npx electron-builder --mac dmg --${{ matrix.arch }} -c.npmRebuild=false -c.electronDownload.mirror= -c.dmg.artifactName='${name}-${version}-mac-${arch}.${ext}' --publish never
+          npx electron-builder --mac dir --${{ matrix.arch }} -c.npmRebuild=false -c.electronDownload.mirror= --publish never
+          ditto -c -k --keepParent "dist/${{ matrix.unpacked_dir }}" "dist/kafka-shake-macos-${{ matrix.arch }}-unpacked.zip"
+
+      - name: Upload macOS artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/kafka-shake-macos-${{ matrix.arch }}-unpacked.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows (${{ matrix.arch }})
+    if: (inputs.platform == 'all' || inputs.platform == 'windows') && (inputs.arch == 'all' || inputs.arch == matrix.arch)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            unpacked_dir: win-unpacked
+          - arch: arm64
+            unpacked_dir: win-arm64-unpacked
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Build app
+        run: npx electron-vite build
+
+      - name: Package Windows installer & unpacked (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          npx electron-builder --win --${{ matrix.arch }} -c.npmRebuild=true -c.win.signAndEditExecutable=false -c.electronDownload.mirror= -c.nsis.artifactName='${name}-${version}-win-${arch}-setup.${ext}' --publish never
+          npx electron-builder --win dir --${{ matrix.arch }} -c.npmRebuild=true -c.win.signAndEditExecutable=false -c.electronDownload.mirror= --publish never
+          Compress-Archive -Path "dist/${{ matrix.unpacked_dir }}/*" -DestinationPath "dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip" -Force
+
+      - name: Upload Windows artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafka-shake-windows-${{ matrix.arch }}
+          path: |
+            dist/*.exe
+            dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip
+          if-no-files-found: error
