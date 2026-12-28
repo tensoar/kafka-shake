@@ -39,6 +39,10 @@ permissions:
 env:
   NODE_VERSION: '22'
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  ELECTRON_MIRROR: 'https://github.com/electron/electron/releases/download/'
+  ELECTRON_BUILDER_BINARIES_MIRROR: 'https://github.com/electron-userland/electron-builder-binaries/releases/download/'
+  npm_config_electron_mirror: ''
+  npm_config_electron_builder_binaries_mirror: ''
 
 jobs:
   prepare:
@@ -111,10 +115,30 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
-            const p = "electron-builder.yml";
-            const txt = fs.readFileSync(p, "utf8");
-            const next = txt.replace(/^electronDownload:\r?\n(?:[ \t]+.*\r?\n?)*/m, "");
-            fs.writeFileSync(p, next, "utf8");
+            // 1. Remove electronDownload block from electron-builder.yml line-by-line
+            const ebPath = "electron-builder.yml";
+            if (fs.existsSync(ebPath)) {
+              const lines = fs.readFileSync(ebPath, "utf8").split(/\r?\n/);
+              const out = [];
+              let skip = false;
+              for (const line of lines) {
+                if (/^electronDownload\s*:/.test(line)) { skip = true; continue; }
+                if (skip && (/^\s+/.test(line) || line.trim() === "")) { continue; }
+                skip = false;
+                out.push(line);
+              }
+              fs.writeFileSync(ebPath, out.join("\n") + "\n", "utf8");
+              console.log("Updated electron-builder.yml (removed electronDownload)");
+            }
+            // 2. Remove mirror overrides from .npmrc / .yarnrc if present
+            for (const rc of [".npmrc", ".yarnrc"]) {
+              if (fs.existsSync(rc)) {
+                const lines = fs.readFileSync(rc, "utf8").split(/\r?\n/);
+                const kept = lines.filter((l) => !/electron.*mirror|npmmirror/i.test(l));
+                fs.writeFileSync(rc, kept.join("\n") + "\n", "utf8");
+                console.log("Cleaned mirror entries from " + rc);
+              }
+            }
           '
 
       - name: Package Linux installers & unpacked (${{ matrix.arch }})
@@ -166,10 +190,30 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
-            const p = "electron-builder.yml";
-            const txt = fs.readFileSync(p, "utf8");
-            const next = txt.replace(/^electronDownload:\r?\n(?:[ \t]+.*\r?\n?)*/m, "");
-            fs.writeFileSync(p, next, "utf8");
+            // 1. Remove electronDownload block from electron-builder.yml line-by-line
+            const ebPath = "electron-builder.yml";
+            if (fs.existsSync(ebPath)) {
+              const lines = fs.readFileSync(ebPath, "utf8").split(/\r?\n/);
+              const out = [];
+              let skip = false;
+              for (const line of lines) {
+                if (/^electronDownload\s*:/.test(line)) { skip = true; continue; }
+                if (skip && (/^\s+/.test(line) || line.trim() === "")) { continue; }
+                skip = false;
+                out.push(line);
+              }
+              fs.writeFileSync(ebPath, out.join("\n") + "\n", "utf8");
+              console.log("Updated electron-builder.yml (removed electronDownload)");
+            }
+            // 2. Remove mirror overrides from .npmrc / .yarnrc if present
+            for (const rc of [".npmrc", ".yarnrc"]) {
+              if (fs.existsSync(rc)) {
+                const lines = fs.readFileSync(rc, "utf8").split(/\r?\n/);
+                const kept = lines.filter((l) => !/electron.*mirror|npmmirror/i.test(l));
+                fs.writeFileSync(rc, kept.join("\n") + "\n", "utf8");
+                console.log("Cleaned mirror entries from " + rc);
+              }
+            }
           '
 
       - name: Package macOS installer & unpacked (${{ matrix.arch }})
@@ -217,10 +261,30 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
-            const p = "electron-builder.yml";
-            const txt = fs.readFileSync(p, "utf8");
-            const next = txt.replace(/^electronDownload:\r?\n(?:[ \t]+.*\r?\n?)*/m, "");
-            fs.writeFileSync(p, next, "utf8");
+            // 1. Remove electronDownload block from electron-builder.yml line-by-line
+            const ebPath = "electron-builder.yml";
+            if (fs.existsSync(ebPath)) {
+              const lines = fs.readFileSync(ebPath, "utf8").split(/\r?\n/);
+              const out = [];
+              let skip = false;
+              for (const line of lines) {
+                if (/^electronDownload\s*:/.test(line)) { skip = true; continue; }
+                if (skip && (/^\s+/.test(line) || line.trim() === "")) { continue; }
+                skip = false;
+                out.push(line);
+              }
+              fs.writeFileSync(ebPath, out.join("\n") + "\n", "utf8");
+              console.log("Updated electron-builder.yml (removed electronDownload)");
+            }
+            // 2. Remove mirror overrides from .npmrc / .yarnrc if present
+            for (const rc of [".npmrc", ".yarnrc"]) {
+              if (fs.existsSync(rc)) {
+                const lines = fs.readFileSync(rc, "utf8").split(/\r?\n/);
+                const kept = lines.filter((l) => !/electron.*mirror|npmmirror/i.test(l));
+                fs.writeFileSync(rc, kept.join("\n") + "\n", "utf8");
+                console.log("Cleaned mirror entries from " + rc);
+              }
+            }
           '
 
       - name: Package Windows installer & unpacked (${{ matrix.arch }})
