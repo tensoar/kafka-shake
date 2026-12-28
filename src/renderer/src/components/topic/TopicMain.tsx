@@ -1072,9 +1072,19 @@ export default function TopicMain() {
                     }}
                     className="common-scroll-container"
                 >
-                    {viewMode === 'chart' ? (
+                    <div
+                        style={{
+                            display: viewMode === 'chart' ? 'flex' : 'none',
+                            flexDirection: 'column',
+                            flex: 1,
+                            minHeight: 0,
+                            width: '100%',
+                            height: '100%'
+                        }}
+                    >
                         <MessageChartPanel messages={filteredMessages} />
-                    ) : (
+                    </div>
+                    {viewMode !== 'chart' && (
                     <Table
                         bordered
                         rowKey={(record) => `${record.partition}-${record.offset}`}

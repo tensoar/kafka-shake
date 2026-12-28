@@ -185,7 +185,7 @@ export default function SettingsModal({ open, onClose }: SettingsModalProps): Re
                         >
                             <InputNumber
                                 min={10}
-                                max={100000}
+                                max={1000000}
                                 precision={0}
                                 style={{ width: '100%' }}
                             />
