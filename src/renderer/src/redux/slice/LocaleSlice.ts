@@ -12,7 +12,7 @@ const getInitialLocale = (): AppLocale => {
     } catch {
         // ignore storage access errors
     }
-    return 'en'
+    return 'zh'
 }
 
 export interface LocaleState {
