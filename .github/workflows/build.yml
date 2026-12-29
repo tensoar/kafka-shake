@@ -319,11 +319,13 @@ jobs:
 
       - name: Package Windows installer & unpacked (${{ matrix.arch }})
         shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           $ErrorActionPreference = 'Stop'
-          npx electron-builder --win --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=false' '-c.nsis.artifactName=${name}-${version}-win-${arch}-setup.${ext}' --publish never
+          npx electron-builder --win --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=true' '-c.nsis.artifactName=${name}-${version}-win-${arch}-setup.${ext}' --publish never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx electron-builder --win dir --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=false' --publish never
+          npx electron-builder --win dir --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=true' --publish never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "dist/${{ matrix.unpacked_dir }}/*" -DestinationPath "dist/kafka-shake-windows-${{ matrix.arch }}-unpacked.zip" -Force
 
