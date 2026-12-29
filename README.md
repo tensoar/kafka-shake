@@ -47,6 +47,19 @@ $ yarn build:linux
   * 支持**String/JSON**消息格式；JSON模式下支持**轮询发布**（按顺序循环发送 JSON 数组中的元素）。
   * 支持**按秒定时**或 **Cron 表达式**（5位/6位）自动发布。
 
+## 其他说明
+
+在麒麟`V10`信创环境下，受GPU驱动影响，直接运行可能会报错，可下载`Unpacked`版本，禁用`GPU`加速并使用`X11`环境启动：
+
+```bash
+# 解压相应版本
+mkdir kafka-shake && tar zxvf kafka-shake-linux-arm64-unpacked.tar.gz -C kafka-shake --strip-components=1
+# 进入解压后目录
+cd kafka-shake
+# 禁用`GPU`加速并使用`X11`环境启动
+./kafka-shake --no-sandbox --disable-gpu --disable-gpu-sandbox --disable-gpu-compositing --ozone-platform=x11
+```
+
 ## 截图
 
 ![clusterinfo](./img/clusterinfo.png)
