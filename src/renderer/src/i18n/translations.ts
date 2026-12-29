@@ -54,7 +54,7 @@ export const en = {
     'welcome.featureQuery': 'Fast Message Query',
     'welcome.featureQueryDesc': 'Search by count, timestamp, substring, or regex with instant counts.',
     'welcome.featureI18n': 'Bilingual & Themes',
-    'welcome.featureI18nDesc': 'Seamless EN/中文 switching and persistent light/dark themes.',
+    'welcome.featureI18nDesc': 'Seamless EN/中文 switching and light/dark themes.',
 
     // Cluster Form / Config
     'clusterConfig.title': 'Cluster Config',
@@ -420,11 +420,11 @@ export const zh: Record<TranslationKey, string> = {
     'welcome.subtitle': '现代、轻量、高效的 Kafka 集群浏览与消息查询客户端。',
     'welcome.tipSelect': '从左侧选择一个集群，查看集群元数据或浏览主题消息。',
     'welcome.featureInfo': '集群全景信息',
-    'welcome.featureInfoDesc': '一站式查看 Broker 节点、配置项、分区元数据与消费者组。',
+    'welcome.featureInfoDesc': '查看 Broker 节点、配置项、分区元数据与消费者组。',
     'welcome.featureQuery': '高速消息查询',
     'welcome.featureQueryDesc': '支持按数量、时间、关键字与正则查询，并实时展示结果总数。',
     'welcome.featureI18n': '双语与主题持久化',
-    'welcome.featureI18nDesc': '支持中英文实时切换与浅色/深色主题自动保存。',
+    'welcome.featureI18nDesc': '支持中英文实时切换与浅色/深色主题。',
 
     // Cluster Form / Config
     'clusterConfig.title': '集群配置',
