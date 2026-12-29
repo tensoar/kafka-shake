@@ -78,6 +78,9 @@ jobs:
     needs: prepare
     if: inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ${{ matrix.runner }}
+    # Build inside Debian 11 (glibc 2.31) for wider compatibility with Kylin V10 / older Linux
+    container:
+      image: node:22-bullseye
     strategy:
       fail-fast: false
       matrix:
@@ -86,22 +89,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: yarn
-
       - name: Install system build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential python3 libfuse2
+          apt-get update
+          apt-get install -y build-essential python3 libfuse2 tar
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile || yarn install
 
       - name: Rebuild better-sqlite3 for Electron (${{ matrix.arch }})
-        run: npx @electron/rebuild -f -w better-sqlite3 --arch=${{ matrix.arch }}
+        run: |
+          npm_config_build_from_source=true npx @electron/rebuild -f -w better-sqlite3 --arch=${{ matrix.arch }} --build-from-source
+          echo "Max GLIBC required by better_sqlite3.node:"
+          objdump -T node_modules/better-sqlite3/build/Release/better_sqlite3.node | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 5
 
       - name: Build app
         run: npx electron-vite build
